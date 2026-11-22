@@ -24,8 +24,9 @@
  *
  * 3. タブバーを隠す
  *    開いたとき（タブレット表示）の上のタブバーを CSS で隠す。
- *    閉じたとき（フォーン表示）には影響しない。左上の小さなボタンと
- *    コマンドから、表示と非表示をその場で切り替えられる。
+ *    閉じたとき（フォーン表示）には影響しない。上の小さなボタン
+ *    （位置は設定で変更可、下スクロール中は隠れる）とコマンドから、
+ *    表示と非表示をその場で切り替えられる。
  *
  * 4. タブタイトルバーの自動オフ
  *    本体の「外観 → タブタイトルバーを表示」（内部キー showViewHeader）を、
@@ -72,8 +73,10 @@ const DEFAULT_SETTINGS = {
   layoutThreshold: 600,
   // 開いたとき（タブレット表示）の上のタブバーを隠す
   hideTabBarOnTablet: false,
-  // タブバーの表示を切り替える左上ボタンを出す
+  // タブバーの表示を切り替えるボタンを出す
   showTabToggleButton: true,
+  // 切替ボタンの位置（left / center / right）
+  tabButtonPosition: 'center',
   // 本体のタブタイトルバーを起動時に自動でオフにする
   autoOffTabTitleBar: true,
 };
@@ -164,6 +167,16 @@ function resolveSettings(local, synced) {
 // 可能性があるので触らない。
 function shouldAutoOffTitleBar({ enabled, isMobile, current }) {
   return Boolean(enabled) && Boolean(isMobile) && current === true;
+}
+
+// スクロール位置の変化から、切替ボタンを出すか隠すかを決める。
+// 一番上では常に出す。下へのスクロールで隠し、上へのスクロールで出す。
+function scrollButtonAction(lastTop, top, topThreshold = 4, delta = 2) {
+  if (top <= topThreshold) return 'show';
+  if (lastTop == null) return 'keep';
+  if (top - lastTop > delta) return 'hide';
+  if (lastTop - top > delta) return 'show';
+  return 'keep';
 }
 
 // --- レイアウト監視（DOM 側の配線） ---
@@ -273,6 +286,9 @@ class IphoneDuoOptimizePlugin extends Plugin {
     this.handlers = null;
     this.tabToggleButton = null;
     this.buttonObserver = null;
+    this.buttonScrollHidden = false;
+    this.scrollerPositions = new WeakMap();
+    this.scrollHandler = null;
     this.layoutGuard = new LayoutGuard(this);
     this.applyShieldState();
     this.applyLayoutGuardState();
@@ -423,7 +439,6 @@ class IphoneDuoOptimizePlugin extends Plugin {
     }
     el.style.position = 'fixed';
     el.style.top = 'calc(env(safe-area-inset-top, 0px) + 6px)';
-    el.style.left = '6px';
     el.style.width = '30px';
     el.style.height = '30px';
     el.style.borderRadius = '50%';
@@ -436,18 +451,28 @@ class IphoneDuoOptimizePlugin extends Plugin {
     el.style.zIndex = '50';
     el.style.padding = '0';
     el.style.touchAction = 'manipulation';
+    el.style.transition = 'opacity 0.25s ease';
     el.addEventListener('click', () => {
       this.toggleTabBar();
     });
     doc.body.appendChild(el);
     this.tabToggleButton = el;
+    // スクロールでボタンを出し隠しするための監視
+    this.scrollHandler = (e) => this.handleScrollForButton(e);
+    doc.addEventListener('scroll', this.scrollHandler, { capture: true, passive: true });
     // body のクラス変化（フォーン⇔タブレット切替）に追随する
     this.buttonObserver = new MutationObserver(() => this.updateTabToggleButton());
     this.buttonObserver.observe(doc.body, { attributes: true, attributeFilter: ['class'] });
+    this.applyTabButtonPosition();
     this.updateTabToggleButton();
   }
 
   teardownTabToggleButton() {
+    if (this.scrollHandler) {
+      const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+      doc.removeEventListener('scroll', this.scrollHandler, { capture: true });
+      this.scrollHandler = null;
+    }
     if (this.buttonObserver) {
       this.buttonObserver.disconnect();
       this.buttonObserver = null;
@@ -464,8 +489,57 @@ class IphoneDuoOptimizePlugin extends Plugin {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
     const isTablet = doc.body.classList.contains('is-tablet');
     el.style.display = isTablet ? 'flex' : 'none';
-    // タブバーを隠している間はボタンを濃くして状態が分かるようにする
-    el.style.opacity = this.settings.hideTabBarOnTablet ? '1' : '0.55';
+    if (this.buttonScrollHidden) {
+      el.style.opacity = '0';
+      el.style.pointerEvents = 'none';
+    } else {
+      el.style.pointerEvents = 'auto';
+      // タブバーを隠している間はボタンを濃くして状態が分かるようにする
+      el.style.opacity = this.settings.hideTabBarOnTablet ? '1' : '0.55';
+    }
+  }
+
+  // 切替ボタンの位置を設定に合わせる
+  applyTabButtonPosition() {
+    const el = this.tabToggleButton;
+    if (!el) return;
+    const pos = this.settings.tabButtonPosition;
+    el.style.transform = '';
+    if (pos === 'left') {
+      el.style.left = '6px';
+      el.style.right = 'auto';
+    } else if (pos === 'right') {
+      el.style.left = 'auto';
+      el.style.right = '6px';
+    } else {
+      el.style.left = '50%';
+      el.style.right = 'auto';
+      el.style.transform = 'translateX(-50%)';
+    }
+  }
+
+  // スクロール方向を見て、ボタンの出し隠しを切り替える
+  handleScrollForButton(e) {
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const target = e.target;
+    if (!target) return;
+    let top;
+    if (target === doc) {
+      top = doc.documentElement ? doc.documentElement.scrollTop : 0;
+    } else if (typeof target.scrollTop === 'number') {
+      top = target.scrollTop;
+    } else {
+      return;
+    }
+    const last = this.scrollerPositions.get(target);
+    const action = scrollButtonAction(last, top);
+    this.scrollerPositions.set(target, top);
+    if (action === 'keep') return;
+    const hidden = action === 'hide';
+    if (hidden !== this.buttonScrollHidden) {
+      this.buttonScrollHidden = hidden;
+      this.updateTabToggleButton();
+    }
   }
 
   // 本体のタブタイトルバー設定を読む。読めなければ undefined
@@ -687,9 +761,9 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('タブバーの切替ボタンを左上に出す')
+      .setName('タブバーの切替ボタンを出す')
       .setDesc(
-        'タブレット表示のとき、左上に小さなボタンを出します。押すたびにタブバーの表示と非表示が切り替わります。コマンドパレットの「タブバーの表示/非表示を切り替え」からも切り替えられます。'
+        'タブレット表示のとき、画面の上に小さなボタンを出します。押すたびにタブバーの表示と非表示が切り替わります。コマンドパレットの「タブバーの表示/非表示を切り替え」からも切り替えられます。'
       )
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.showTabToggleButton).onChange(async (value) => {
@@ -697,6 +771,22 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
           await this.plugin.saveSettings();
           this.plugin.setupTabToggleButton();
         })
+      );
+
+    new Setting(containerEl)
+      .setName('切替ボタンの位置')
+      .setDesc(
+        '画面の上の、左・中央・右から選べます。下へスクロールするとボタンは透明になって消え、上へスクロールするか一番上まで戻ると再び見えます。'
+      )
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOptions({ left: '左上', center: '上中央', right: '右上' })
+          .setValue(this.plugin.settings.tabButtonPosition)
+          .onChange(async (value) => {
+            this.plugin.settings.tabButtonPosition = value;
+            await this.plugin.saveSettings();
+            this.plugin.applyTabButtonPosition();
+          })
       );
 
     new Setting(containerEl)
@@ -727,3 +817,4 @@ module.exports.resolveExpectedMode = resolveExpectedMode;
 module.exports.needsRepair = needsRepair;
 module.exports.resolveSettings = resolveSettings;
 module.exports.shouldAutoOffTitleBar = shouldAutoOffTitleBar;
+module.exports.scrollButtonAction = scrollButtonAction;

@@ -1,7 +1,12 @@
 'use strict';
 
 const assert = require('assert');
-const { resolveSettings, shouldAutoOffTitleBar, DEFAULT_SETTINGS } = require('../main.js');
+const {
+  resolveSettings,
+  shouldAutoOffTitleBar,
+  scrollButtonAction,
+  DEFAULT_SETTINGS,
+} = require('../main.js');
 
 let passed = 0;
 function test(name, fn) {
@@ -54,6 +59,26 @@ test('タブタイトルバーの自動オフは、有効かつモバイルか�
     shouldAutoOffTitleBar({ enabled: true, isMobile: true, current: undefined }),
     false
   );
+});
+
+test('スクロールでボタンを出し隠しする判定', () => {
+  // 初回は判定しない
+  assert.strictEqual(scrollButtonAction(undefined, 100), 'keep');
+  // 下へスクロールしたら隠す
+  assert.strictEqual(scrollButtonAction(0, 100), 'hide');
+  assert.strictEqual(scrollButtonAction(100, 300), 'hide');
+  // 上へスクロールしたら出す
+  assert.strictEqual(scrollButtonAction(300, 100), 'show');
+  // 一番上に戻ったら必ず出す
+  assert.strictEqual(scrollButtonAction(300, 0), 'show');
+  assert.strictEqual(scrollButtonAction(300, 4), 'show');
+  // 微小な動きでは変えない
+  assert.strictEqual(scrollButtonAction(100, 101), 'keep');
+  assert.strictEqual(scrollButtonAction(100, 99), 'keep');
+});
+
+test('切替ボタンの既定位置は中央', () => {
+  assert.strictEqual(DEFAULT_SETTINGS.tabButtonPosition, 'center');
 });
 
 test('新しい既定値: 自動オフはオン、切替ボタンはオン', () => {
