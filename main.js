@@ -3,7 +3,7 @@
 /*
  * iPhone Duo Optimize
  *
- * 折りたたみスマホで Obsidian モバイルを使うときの困りごとを2つ直す。
+ * 折りたたみスマホで Obsidian モバイルを使うときの困りごとを直す。
  *
  * 1. タップ保護（touch slop）
  *    サイドバーを開く横スワイプは、短いタッチや小さな指のブレでも
@@ -21,6 +21,14 @@
  *    あわせて「モバイル表示に固定（実験的）」も用意する。ただし固定は
  *    クラス単位の見た目までで、本体が起動時に組み立てる土台
  *    （ワークスペースの構成そのもの）はプラグインからは変えられない。
+ *
+ * 3. タブバーを隠す
+ *    開いたとき（タブレット表示）の上のタブバーを CSS で隠す。
+ *    閉じたとき（フォーン表示）には影響しない。
+ *
+ * 設定は端末ごとの保存領域（localStorage）に置き、同期しない。
+ * 端末ごとに違う値を保てるので、PC など他の端末に影響しない。
+ * 初回だけ、旧バージョンの data.json（同期対象）があれば引き継ぐ。
  */
 
 // テストから判定ロジックだけ読み込めるよう、require の失敗を許容する。
@@ -38,6 +46,8 @@ try {
 }
 const { Plugin, PluginSettingTab, Setting, Notice, Platform } = ObsidianApi;
 
+const LOCAL_SETTINGS_KEY = 'iphone-duo-optimize:settings';
+
 const DEFAULT_SETTINGS = {
   // タップ保護
   enabled: true,
@@ -51,6 +61,8 @@ const DEFAULT_SETTINGS = {
   lockPhone: false,
   // 短辺がこの px 以上ならタブレット表示が期待値（本体の判定は 600 前後）
   layoutThreshold: 600,
+  // 開いたとき（タブレット表示）の上のタブバーを隠す
+  hideTabBarOnTablet: false,
 };
 
 // --- ジェスチャー判定（DOM から切り離した状態機械。tests/run.js で検証する） ---
@@ -99,7 +111,7 @@ class GestureGate {
   }
 }
 
-// --- レイアウト判定（純粋関数。tests/run.js で検証する） ---
+// --- レイアウト判定（純粋関数。tests/layout-tests.js で検証する） ---
 
 // 画面の短辺から期待されるモードを返す
 function classifyLayout(minDimension, threshold) {
@@ -123,6 +135,15 @@ function resolveExpectedMode({ lockPhone, minDimension, threshold }) {
 // 期待モードと現在モードが食い違っていれば修復が必要
 function needsRepair(expected, actual) {
   return expected !== actual;
+}
+
+// --- 設定の解決（純粋関数。tests/settings-tests.js で検証する） ---
+// 端末ローカルの値があればそれを使い、無ければ旧 data.json の値を引き継ぐ
+function resolveSettings(local, synced) {
+  if (local && typeof local === 'object') {
+    return Object.assign({}, DEFAULT_SETTINGS, local);
+  }
+  return Object.assign({}, DEFAULT_SETTINGS, synced || {});
 }
 
 // --- レイアウト監視（DOM 側の配線） ---
@@ -233,6 +254,7 @@ class IphoneDuoOptimizePlugin extends Plugin {
     this.layoutGuard = new LayoutGuard(this);
     this.applyShieldState();
     this.applyLayoutGuardState();
+    this.applyTabBarStyle();
 
     this.addCommand({
       id: 'toggle-tap-shield',
@@ -266,14 +288,41 @@ class IphoneDuoOptimizePlugin extends Plugin {
   onunload() {
     this.detachShield();
     if (this.layoutGuard) this.layoutGuard.detach();
+    this.removeTabBarStyle();
   }
 
   async loadSettings() {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    let local = null;
+    try {
+      local = this.app.loadLocalStorage(LOCAL_SETTINGS_KEY);
+    } catch (e) {
+      local = null;
+    }
+    // 端末ローカルに値が無ければ、旧バージョンの data.json から一度だけ引き継ぐ
+    let synced = null;
+    if (!local || typeof local !== 'object') {
+      try {
+        synced = await this.loadData();
+      } catch (e) {
+        synced = null;
+      }
+    }
+    this.settings = resolveSettings(local, synced);
+    if (!local || typeof local !== 'object') {
+      this.persistSettings();
+    }
+  }
+
+  persistSettings() {
+    try {
+      this.app.saveLocalStorage(LOCAL_SETTINGS_KEY, this.settings);
+    } catch (e) {
+      // 保存に失敗しても動作は続ける
+    }
   }
 
   async saveSettings() {
-    await this.saveData(this.settings);
+    this.persistSettings();
   }
 
   applyShieldState() {
@@ -286,6 +335,29 @@ class IphoneDuoOptimizePlugin extends Plugin {
     // デスクトップではレイアウト監視は不要
     if (this.settings.layoutGuard && Platform.isMobile) this.layoutGuard.attach();
     else this.layoutGuard.detach();
+  }
+
+  // 開いたとき（タブレット表示）のタブバーを隠すスタイルを出し入れする
+  applyTabBarStyle() {
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    let el = doc.getElementById('iphone-duo-optimize-style');
+    if (this.settings.hideTabBarOnTablet) {
+      if (!el) {
+        el = doc.createElement('style');
+        el.id = 'iphone-duo-optimize-style';
+        doc.head.appendChild(el);
+      }
+      el.textContent =
+        'body.is-tablet .workspace-tab-header-container { display: none !important; }';
+    } else if (el) {
+      el.remove();
+    }
+  }
+
+  removeTabBarStyle() {
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const el = doc.getElementById('iphone-duo-optimize-style');
+    if (el) el.remove();
   }
 
   attachShield() {
@@ -368,6 +440,10 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
+
+    containerEl.createEl('p', {
+      text: 'このプラグインの設定は端末ごとに保存され、同期されません。PC など他の端末には影響しません。',
+    });
 
     containerEl.createEl('h3', { text: 'タップ保護' });
     containerEl.createEl('p', {
@@ -461,6 +537,21 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
           })
       );
 
+    containerEl.createEl('h3', { text: '表示' });
+
+    new Setting(containerEl)
+      .setName('開いたとき上のタブバーを隠す')
+      .setDesc(
+        'タブレット表示のときだけ、上のタブバーを隠します。タブバーの端にあるサイドバーのボタンも一緒に隠れることがあります。その場合はスワイプでサイドバーを開いてください。閉じたときの表示には影響しません。'
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.hideTabBarOnTablet).onChange(async (value) => {
+          this.plugin.settings.hideTabBarOnTablet = value;
+          await this.plugin.saveSettings();
+          this.plugin.applyTabBarStyle();
+        })
+      );
+
     containerEl.createEl('p', {
       text: `診断: 止めた move イベントは ${this.plugin.swallowedCount} 件、レイアウト修復は ${this.plugin.layoutRepairCount} 件、最後のチェックは「${this.plugin.lastLayoutCheck}」です。設定を開き直すと更新されます。`,
     });
@@ -474,3 +565,4 @@ module.exports.classifyLayout = classifyLayout;
 module.exports.bodyModeFromClasses = bodyModeFromClasses;
 module.exports.resolveExpectedMode = resolveExpectedMode;
 module.exports.needsRepair = needsRepair;
+module.exports.resolveSettings = resolveSettings;
