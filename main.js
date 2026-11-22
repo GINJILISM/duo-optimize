@@ -3,22 +3,24 @@
 /*
  * iPhone Duo Optimize
  *
- * Obsidian モバイルでサイドバーを開く横スワイプは、短いタッチや
- * 小さな指のブレでもドロワーが指に追従して動いてしまい、プラグインの
- * 左側の操作（Excalidraw のツールバーやタスクボードの左列など）と
- * 競合する。このプラグインは「タッチの遊び（touch slop）」を入れて、
- * 横移動がしきい値を超えるまでは move イベントを先へ渡さない。
- * スワイプ自体は残るので、しっかり横に引けば今までどおり
- * サイドバーが開く。
+ * 折りたたみスマホで Obsidian モバイルを使うときの困りごとを2つ直す。
  *
- * 仕組みの要点:
- * - document の capture フェーズで touchstart / touchmove を見る。
- * - 1本指のジェスチャーだけを対象にし、開始位置からの移動量を判定する。
- * - 縦方向が優勢ならスクロールとみなして即座に解放する。
- * - 横移動がしきい値に達したら本物のスワイプとみなして解放する。
- * - それまでは stopPropagation で move を止める（preventDefault は
- *   しないので、スクロールやクリックの既定動作には触れない）。
- * - ペン入力は touch イベントを発しないため影響を受けない。
+ * 1. タップ保護（touch slop）
+ *    サイドバーを開く横スワイプは、短いタッチや小さな指のブレでも
+ *    ドロワーが指に追従して動き、プラグインの左側の操作と競合する。
+ *    横移動がしきい値を超えるまでは move イベントを先へ渡さないことで、
+ *    スワイプ自体は残したままタップのピクつきだけを止める。
+ *
+ * 2. レイアウト監視
+ *    Obsidian は画面の短辺の大きさでフォーン表示とタブレット表示を
+ *    切り替えるが、折りたたみ端末では開閉のたびに判定がずれて、
+ *    両方が混ざった表示になることがある（本体側の既知の不安定さで、
+ *    直すには再起動が要るとされる）。このプラグインは resize の後に
+ *    body の is-phone / is-tablet クラスと画面サイズの整合をチェックし、
+ *    ずれていたらクラスを期待モードに直して resize を再送する。
+ *    あわせて「モバイル表示に固定（実験的）」も用意する。ただし固定は
+ *    クラス単位の見た目までで、本体が起動時に組み立てる土台
+ *    （ワークスペースの構成そのもの）はプラグインからは変えられない。
  */
 
 // テストから判定ロジックだけ読み込めるよう、require の失敗を許容する。
@@ -31,16 +33,24 @@ try {
     PluginSettingTab: class {},
     Setting: class {},
     Notice: class {},
+    Platform: {},
   };
 }
-const { Plugin, PluginSettingTab, Setting, Notice } = ObsidianApi;
+const { Plugin, PluginSettingTab, Setting, Notice, Platform } = ObsidianApi;
 
 const DEFAULT_SETTINGS = {
+  // タップ保護
   enabled: true,
   // 横移動がこの距離（px）を超えるまではドロワーが指に追従しない
   threshold: 36,
   // 実験的: タッチで効かない場合にポインターイベントにも同じ保護をかける
   alsoPointer: false,
+  // レイアウト監視
+  layoutGuard: true,
+  // 実験的: 画面サイズによらずフォーン表示に固定する（クラス単位）
+  lockPhone: false,
+  // 短辺がこの px 以上ならタブレット表示が期待値（本体の判定は 600 前後）
+  layoutThreshold: 600,
 };
 
 // --- ジェスチャー判定（DOM から切り離した状態機械。tests/run.js で検証する） ---
@@ -89,14 +99,140 @@ class GestureGate {
   }
 }
 
+// --- レイアウト判定（純粋関数。tests/run.js で検証する） ---
+
+// 画面の短辺から期待されるモードを返す
+function classifyLayout(minDimension, threshold) {
+  return minDimension >= threshold ? 'tablet' : 'phone';
+}
+
+// body クラスの状態から現在のモードを読む。両方ある場合は混在（mixed）
+function bodyModeFromClasses(hasPhone, hasTablet) {
+  if (hasPhone && hasTablet) return 'mixed';
+  if (hasPhone) return 'phone';
+  if (hasTablet) return 'tablet';
+  return 'unknown';
+}
+
+// 設定と画面サイズから、あるべきモードを決める
+function resolveExpectedMode({ lockPhone, minDimension, threshold }) {
+  if (lockPhone) return 'phone';
+  return classifyLayout(minDimension, threshold);
+}
+
+// 期待モードと現在モードが食い違っていれば修復が必要
+function needsRepair(expected, actual) {
+  return expected !== actual;
+}
+
+// --- レイアウト監視（DOM 側の配線） ---
+class LayoutGuard {
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.timer = null;
+    this.handlers = null;
+    this.repairTimes = [];
+  }
+
+  attach() {
+    if (this.handlers) return;
+    const win = typeof activeWindow !== 'undefined' ? activeWindow : window;
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const onResize = () => this.scheduleCheck(600);
+    const onVisibility = () => {
+      if (!doc.hidden) this.scheduleCheck(600);
+    };
+    win.addEventListener('resize', onResize);
+    doc.addEventListener('visibilitychange', onVisibility);
+    this.handlers = { win, doc, onResize, onVisibility };
+    // 起動直後にも1回だけ確認する
+    this.scheduleCheck(1500);
+  }
+
+  detach() {
+    if (!this.handlers) return;
+    const { win, doc, onResize, onVisibility } = this.handlers;
+    win.removeEventListener('resize', onResize);
+    doc.removeEventListener('visibilitychange', onVisibility);
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.handlers = null;
+  }
+
+  scheduleCheck(delay) {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.checkAndRepair();
+    }, delay);
+  }
+
+  currentBodyMode() {
+    const cl = document.body.classList;
+    return bodyModeFromClasses(cl.contains('is-phone'), cl.contains('is-tablet'));
+  }
+
+  expectedMode() {
+    const s = this.plugin.settings;
+    const minDimension = Math.min(window.innerWidth, window.innerHeight);
+    return resolveExpectedMode({
+      lockPhone: s.lockPhone,
+      minDimension,
+      threshold: s.layoutThreshold,
+    });
+  }
+
+  // 本体と競合して直し合いにならないよう、短時間の修復回数に上限を付ける
+  repairAllowed(now) {
+    this.repairTimes = this.repairTimes.filter((t) => now - t < 10000);
+    return this.repairTimes.length < 3;
+  }
+
+  // 戻り値: { expected, actual, repaired }
+  checkAndRepair() {
+    const expected = this.expectedMode();
+    const actual = this.currentBodyMode();
+    const plugin = this.plugin;
+    plugin.lastLayoutCheck = `期待 ${expected} / 現在 ${actual}`;
+    if (!needsRepair(expected, actual)) {
+      return { expected, actual, repaired: false };
+    }
+    const now = Date.now();
+    if (!this.repairAllowed(now)) {
+      plugin.lastLayoutCheck += '（競合のため修復を保留）';
+      return { expected, actual, repaired: false };
+    }
+    this.repairTimes.push(now);
+    const body = document.body;
+    if (expected === 'phone') {
+      body.classList.add('is-phone');
+      body.classList.remove('is-tablet');
+    } else {
+      body.classList.add('is-tablet');
+      body.classList.remove('is-phone');
+    }
+    // 本体側のレイアウト処理にも再判定させる
+    window.dispatchEvent(new Event('resize'));
+    plugin.layoutRepairCount++;
+    plugin.lastLayoutCheck += ' → 修復した';
+    return { expected, actual, repaired: true };
+  }
+}
+
 class IphoneDuoOptimizePlugin extends Plugin {
   async onload() {
     await this.loadSettings();
     this.swallowedCount = 0;
+    this.layoutRepairCount = 0;
+    this.lastLayoutCheck = 'まだ';
     this.touchGate = new GestureGate();
     this.pointerGate = new GestureGate();
     this.handlers = null;
+    this.layoutGuard = new LayoutGuard(this);
     this.applyShieldState();
+    this.applyLayoutGuardState();
 
     this.addCommand({
       id: 'toggle-tap-shield',
@@ -111,11 +247,25 @@ class IphoneDuoOptimizePlugin extends Plugin {
       },
     });
 
+    this.addCommand({
+      id: 'repair-layout',
+      name: 'レイアウトの整合性をチェックして直す',
+      callback: () => {
+        const { expected, actual, repaired } = this.layoutGuard.checkAndRepair();
+        new Notice(
+          repaired
+            ? `iPhone Duo Optimize: レイアウトを直しました（${actual} → ${expected}）`
+            : `iPhone Duo Optimize: レイアウトは正常です（${actual}）`
+        );
+      },
+    });
+
     this.addSettingTab(new DuoOptimizeSettingTab(this.app, this));
   }
 
   onunload() {
     this.detachShield();
+    if (this.layoutGuard) this.layoutGuard.detach();
   }
 
   async loadSettings() {
@@ -129,6 +279,13 @@ class IphoneDuoOptimizePlugin extends Plugin {
   applyShieldState() {
     if (this.settings.enabled) this.attachShield();
     else this.detachShield();
+  }
+
+  applyLayoutGuardState() {
+    if (!this.layoutGuard) return;
+    // デスクトップではレイアウト監視は不要
+    if (this.settings.layoutGuard && Platform.isMobile) this.layoutGuard.attach();
+    else this.layoutGuard.detach();
   }
 
   attachShield() {
@@ -212,6 +369,7 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
+    containerEl.createEl('h3', { text: 'タップ保護' });
     containerEl.createEl('p', {
       text: '横スワイプでサイドバーを開く操作はそのままに、タップや小さな指のブレでドロワーがピクピク動くのを防ぎます。',
     });
@@ -257,8 +415,54 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
         })
       );
 
+    containerEl.createEl('h3', { text: 'レイアウト監視' });
     containerEl.createEl('p', {
-      text: `診断: このセッションで止めた move イベントは ${this.plugin.swallowedCount} 件です。設定を開き直すと更新されます。`,
+      text: '開閉のあとにフォーン表示とタブレット表示が混ざることがあるため、画面サイズと表示モードの整合をチェックして、ずれていたら直します。',
+    });
+
+    new Setting(containerEl)
+      .setName('レイアウト監視を有効にする')
+      .setDesc('画面サイズが変わったあと、少し待ってから整合性をチェックします。')
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.layoutGuard).onChange(async (value) => {
+          this.plugin.settings.layoutGuard = value;
+          await this.plugin.saveSettings();
+          this.plugin.applyLayoutGuardState();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName('モバイル表示に固定する（実験的）')
+      .setDesc(
+        '画面が広くてもフォーン表示に寄せます。直せるのは表示クラスまでで、本体が起動時に組む土台は変わりません。開いた状態で表示が崩れる場合はオフにしてください。'
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.lockPhone).onChange(async (value) => {
+          this.plugin.settings.lockPhone = value;
+          await this.plugin.saveSettings();
+          if (this.plugin.layoutGuard) this.plugin.layoutGuard.scheduleCheck(300);
+        })
+      );
+
+    new Setting(containerEl)
+      .setName('タブレット判定のしきい値（短辺 px）')
+      .setDesc(
+        '画面の短辺がこの値以上ならタブレット表示が正しいとみなします。本体の判定は 600 前後とされています。'
+      )
+      .addSlider((slider) =>
+        slider
+          .setLimits(480, 800, 10)
+          .setValue(this.plugin.settings.layoutThreshold)
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            this.plugin.settings.layoutThreshold = value;
+            await this.plugin.saveSettings();
+            if (this.plugin.layoutGuard) this.plugin.layoutGuard.scheduleCheck(300);
+          })
+      );
+
+    containerEl.createEl('p', {
+      text: `診断: 止めた move イベントは ${this.plugin.swallowedCount} 件、レイアウト修復は ${this.plugin.layoutRepairCount} 件、最後のチェックは「${this.plugin.lastLayoutCheck}」です。設定を開き直すと更新されます。`,
     });
   }
 }
@@ -266,3 +470,7 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
 module.exports = IphoneDuoOptimizePlugin;
 module.exports.GestureGate = GestureGate;
 module.exports.DEFAULT_SETTINGS = DEFAULT_SETTINGS;
+module.exports.classifyLayout = classifyLayout;
+module.exports.bodyModeFromClasses = bodyModeFromClasses;
+module.exports.resolveExpectedMode = resolveExpectedMode;
+module.exports.needsRepair = needsRepair;
