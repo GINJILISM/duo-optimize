@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('assert');
-const { resolveSettings, DEFAULT_SETTINGS } = require('../main.js');
+const { resolveSettings, shouldAutoOffTitleBar, DEFAULT_SETTINGS } = require('../main.js');
 
 let passed = 0;
 function test(name, fn) {
@@ -30,6 +30,35 @@ test('足りないキーは既定値で補われる', () => {
   assert.strictEqual(s.enabled, DEFAULT_SETTINGS.enabled);
   assert.strictEqual(s.hideTabBarOnTablet, false);
   assert.strictEqual(s.layoutGuard, true);
+});
+
+test('タブタイトルバーの自動オフは、有効かつモバイルかつ現在オンのときだけ働く', () => {
+  assert.strictEqual(
+    shouldAutoOffTitleBar({ enabled: true, isMobile: true, current: true }),
+    true
+  );
+  assert.strictEqual(
+    shouldAutoOffTitleBar({ enabled: false, isMobile: true, current: true }),
+    false
+  );
+  assert.strictEqual(
+    shouldAutoOffTitleBar({ enabled: true, isMobile: false, current: true }),
+    false
+  );
+  assert.strictEqual(
+    shouldAutoOffTitleBar({ enabled: true, isMobile: true, current: false }),
+    false
+  );
+  // 現在値が読めないときは触らない
+  assert.strictEqual(
+    shouldAutoOffTitleBar({ enabled: true, isMobile: true, current: undefined }),
+    false
+  );
+});
+
+test('新しい既定値: 自動オフはオン、切替ボタンはオン', () => {
+  assert.strictEqual(DEFAULT_SETTINGS.autoOffTabTitleBar, true);
+  assert.strictEqual(DEFAULT_SETTINGS.showTabToggleButton, true);
 });
 
 console.log(`\n${passed} tests passed`);

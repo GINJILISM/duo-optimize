@@ -24,7 +24,13 @@
  *
  * 3. タブバーを隠す
  *    開いたとき（タブレット表示）の上のタブバーを CSS で隠す。
- *    閉じたとき（フォーン表示）には影響しない。
+ *    閉じたとき（フォーン表示）には影響しない。左上の小さなボタンと
+ *    コマンドから、表示と非表示をその場で切り替えられる。
+ *
+ * 4. タブタイトルバーの自動オフ
+ *    本体の「外観 → タブタイトルバーを表示」（内部キー showViewHeader）を、
+ *    起動時にオフへ寄せる。折りたたみでは画面を広く使うほうが快適なため。
+ *    途中で本体設定をオンに戻した場合は、そのセッションでは触らない。
  *
  * 設定は端末ごとの保存領域（localStorage）に置き、同期しない。
  * 端末ごとに違う値を保てるので、PC など他の端末に影響しない。
@@ -42,11 +48,14 @@ try {
     Setting: class {},
     Notice: class {},
     Platform: {},
+    setIcon: () => {},
   };
 }
-const { Plugin, PluginSettingTab, Setting, Notice, Platform } = ObsidianApi;
+const { Plugin, PluginSettingTab, Setting, Notice, Platform, setIcon } = ObsidianApi;
 
 const LOCAL_SETTINGS_KEY = 'iphone-duo-optimize:settings';
+// 本体設定「タブタイトルバーを表示」の内部キー（旧名 Show view header）
+const TITLE_BAR_CONFIG_KEY = 'showViewHeader';
 
 const DEFAULT_SETTINGS = {
   // タップ保護
@@ -63,6 +72,10 @@ const DEFAULT_SETTINGS = {
   layoutThreshold: 600,
   // 開いたとき（タブレット表示）の上のタブバーを隠す
   hideTabBarOnTablet: false,
+  // タブバーの表示を切り替える左上ボタンを出す
+  showTabToggleButton: true,
+  // 本体のタブタイトルバーを起動時に自動でオフにする
+  autoOffTabTitleBar: true,
 };
 
 // --- ジェスチャー判定（DOM から切り離した状態機械。tests/run.js で検証する） ---
@@ -144,6 +157,13 @@ function resolveSettings(local, synced) {
     return Object.assign({}, DEFAULT_SETTINGS, local);
   }
   return Object.assign({}, DEFAULT_SETTINGS, synced || {});
+}
+
+// タブタイトルバーを自動でオフにすべきか。
+// 本体側の現在値が読み取れない（undefined）ときは、キーが変わった
+// 可能性があるので触らない。
+function shouldAutoOffTitleBar({ enabled, isMobile, current }) {
+  return Boolean(enabled) && Boolean(isMobile) && current === true;
 }
 
 // --- レイアウト監視（DOM 側の配線） ---
@@ -251,10 +271,14 @@ class IphoneDuoOptimizePlugin extends Plugin {
     this.touchGate = new GestureGate();
     this.pointerGate = new GestureGate();
     this.handlers = null;
+    this.tabToggleButton = null;
+    this.buttonObserver = null;
     this.layoutGuard = new LayoutGuard(this);
     this.applyShieldState();
     this.applyLayoutGuardState();
     this.applyTabBarStyle();
+    this.applyAutoOffTitleBar();
+    this.setupTabToggleButton();
 
     this.addCommand({
       id: 'toggle-tap-shield',
@@ -282,6 +306,14 @@ class IphoneDuoOptimizePlugin extends Plugin {
       },
     });
 
+    this.addCommand({
+      id: 'toggle-tab-bar',
+      name: 'タブバーの表示/非表示を切り替え',
+      callback: async () => {
+        await this.toggleTabBar();
+      },
+    });
+
     this.addSettingTab(new DuoOptimizeSettingTab(this.app, this));
   }
 
@@ -289,6 +321,7 @@ class IphoneDuoOptimizePlugin extends Plugin {
     this.detachShield();
     if (this.layoutGuard) this.layoutGuard.detach();
     this.removeTabBarStyle();
+    this.teardownTabToggleButton();
   }
 
   async loadSettings() {
@@ -352,12 +385,113 @@ class IphoneDuoOptimizePlugin extends Plugin {
     } else if (el) {
       el.remove();
     }
+    this.updateTabToggleButton();
   }
 
   removeTabBarStyle() {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
     const el = doc.getElementById('iphone-duo-optimize-style');
     if (el) el.remove();
+  }
+
+  // タブバーの表示状態を切り替える（ボタンとコマンドの共通処理）
+  async toggleTabBar() {
+    this.settings.hideTabBarOnTablet = !this.settings.hideTabBarOnTablet;
+    await this.saveSettings();
+    this.applyTabBarStyle();
+    new Notice(
+      `iPhone Duo Optimize: タブバーを${this.settings.hideTabBarOnTablet ? '隠しました' : '表示しました'}`
+    );
+  }
+
+  // 左上の切替ボタン。タブレット表示のときだけ出す
+  setupTabToggleButton() {
+    this.teardownTabToggleButton();
+    if (!Platform.isMobile || !this.settings.showTabToggleButton) return;
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const el = doc.createElement('button');
+    el.className = 'iphone-duo-optimize-tab-toggle';
+    el.setAttribute('aria-label', 'タブバーの表示を切り替え');
+    try {
+      setIcon(el, 'panel-top');
+    } catch (e) {
+      // アイコンが無い環境では文字で代用する
+    }
+    if (!el.querySelector('svg')) {
+      el.textContent = 'タブ';
+      el.style.fontSize = '10px';
+    }
+    el.style.position = 'fixed';
+    el.style.top = 'calc(env(safe-area-inset-top, 0px) + 6px)';
+    el.style.left = '6px';
+    el.style.width = '30px';
+    el.style.height = '30px';
+    el.style.borderRadius = '50%';
+    el.style.border = '1px solid var(--background-modifier-border)';
+    el.style.background = 'var(--background-secondary)';
+    el.style.color = 'var(--text-muted)';
+    el.style.display = 'none';
+    el.style.alignItems = 'center';
+    el.style.justifyContent = 'center';
+    el.style.zIndex = '50';
+    el.style.padding = '0';
+    el.style.touchAction = 'manipulation';
+    el.addEventListener('click', () => {
+      this.toggleTabBar();
+    });
+    doc.body.appendChild(el);
+    this.tabToggleButton = el;
+    // body のクラス変化（フォーン⇔タブレット切替）に追随する
+    this.buttonObserver = new MutationObserver(() => this.updateTabToggleButton());
+    this.buttonObserver.observe(doc.body, { attributes: true, attributeFilter: ['class'] });
+    this.updateTabToggleButton();
+  }
+
+  teardownTabToggleButton() {
+    if (this.buttonObserver) {
+      this.buttonObserver.disconnect();
+      this.buttonObserver = null;
+    }
+    if (this.tabToggleButton) {
+      this.tabToggleButton.remove();
+      this.tabToggleButton = null;
+    }
+  }
+
+  updateTabToggleButton() {
+    const el = this.tabToggleButton;
+    if (!el) return;
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const isTablet = doc.body.classList.contains('is-tablet');
+    el.style.display = isTablet ? 'flex' : 'none';
+    // タブバーを隠している間はボタンを濃くして状態が分かるようにする
+    el.style.opacity = this.settings.hideTabBarOnTablet ? '1' : '0.55';
+  }
+
+  // 本体のタブタイトルバー設定を読む。読めなければ undefined
+  readTitleBarConfig() {
+    try {
+      return this.app.vault.getConfig(TITLE_BAR_CONFIG_KEY);
+    } catch (e) {
+      return undefined;
+    }
+  }
+
+  // 自動オフの条件を満たすときだけ、本体設定をオフへ寄せる
+  applyAutoOffTitleBar() {
+    const current = this.readTitleBarConfig();
+    const should = shouldAutoOffTitleBar({
+      enabled: this.settings.autoOffTabTitleBar,
+      isMobile: Boolean(Platform.isMobile),
+      current,
+    });
+    if (!should) return false;
+    try {
+      this.app.vault.setConfig(TITLE_BAR_CONFIG_KEY, false);
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   attachShield() {
@@ -552,6 +686,32 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
         })
       );
 
+    new Setting(containerEl)
+      .setName('タブバーの切替ボタンを左上に出す')
+      .setDesc(
+        'タブレット表示のとき、左上に小さなボタンを出します。押すたびにタブバーの表示と非表示が切り替わります。コマンドパレットの「タブバーの表示/非表示を切り替え」からも切り替えられます。'
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.showTabToggleButton).onChange(async (value) => {
+          this.plugin.settings.showTabToggleButton = value;
+          await this.plugin.saveSettings();
+          this.plugin.setupTabToggleButton();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName('タブタイトルバーを自動でオフにする')
+      .setDesc(
+        '本体の「外観 → タブタイトルバーを表示」を、アプリ起動時にオフへ寄せます。途中で本体の設定をオンに戻した場合は、そのセッションではそのままになります。この自動オフを切ってもタイトルバーは戻らないので、戻すときは本体の設定からどうぞ。'
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.autoOffTabTitleBar).onChange(async (value) => {
+          this.plugin.settings.autoOffTabTitleBar = value;
+          await this.plugin.saveSettings();
+          if (value) this.plugin.applyAutoOffTitleBar();
+        })
+      );
+
     containerEl.createEl('p', {
       text: `診断: 止めた move イベントは ${this.plugin.swallowedCount} 件、レイアウト修復は ${this.plugin.layoutRepairCount} 件、最後のチェックは「${this.plugin.lastLayoutCheck}」です。設定を開き直すと更新されます。`,
     });
@@ -566,3 +726,4 @@ module.exports.bodyModeFromClasses = bodyModeFromClasses;
 module.exports.resolveExpectedMode = resolveExpectedMode;
 module.exports.needsRepair = needsRepair;
 module.exports.resolveSettings = resolveSettings;
+module.exports.shouldAutoOffTitleBar = shouldAutoOffTitleBar;
