@@ -1,4 +1,4 @@
-# iPhone Duo Optimize
+# Duo Optimize
 
 Fixes for using Obsidian Mobile on a foldable phone (developed and tested on an iPhone Duo; the same issues exist on Android foldables such as Galaxy Fold and Pixel Fold).
 
@@ -12,7 +12,7 @@ Fixes for using Obsidian Mobile on a foldable phone (developed and tested on an 
 
 ## Installation
 
-Install from the Obsidian Community Plugins directory (Settings -> Community plugins -> Browse), or manually: copy `main.js` and `manifest.json` into `<your vault>/.obsidian/plugins/iphone-duo-optimize/` and enable the plugin.
+Install from the Obsidian Community Plugins directory (Settings -> Community plugins -> Browse), or manually: copy `main.js` and `manifest.json` into `<your vault>/.obsidian/plugins/duo-optimize/` and enable the plugin.
 
 ## Known limits
 

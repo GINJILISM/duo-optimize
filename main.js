@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * iPhone Duo Optimize
+ * Duo Optimize
  *
  * Fixes annoyances when using Obsidian Mobile on a foldable phone.
  *
@@ -61,7 +61,9 @@ try {
 }
 const { Plugin, PluginSettingTab, Setting, Notice, Platform, setIcon } = ObsidianApi;
 
-const LOCAL_SETTINGS_KEY = 'iphone-duo-optimize:settings';
+const LOCAL_SETTINGS_KEY = 'duo-optimize:settings';
+// Settings key used before the rename from "iPhone Duo Optimize"; read once as a fallback
+const LEGACY_LOCAL_SETTINGS_KEY = 'iphone-duo-optimize:settings';
 // Internal key of the core "Show tab title bar" setting (formerly "Show view header")
 const TITLE_BAR_CONFIG_KEY = 'showViewHeader';
 
@@ -309,7 +311,7 @@ class LayoutGuard {
   }
 }
 
-class IphoneDuoOptimizePlugin extends Plugin {
+class DuoOptimizePlugin extends Plugin {
   async onload() {
     await this.loadSettings();
     this.swallowedCount = 0;
@@ -338,7 +340,7 @@ class IphoneDuoOptimizePlugin extends Plugin {
         await this.saveSettings();
         this.applyShieldState();
         new Notice(
-          `iPhone Duo Optimize: Tap protection ${this.settings.enabled ? 'on' : 'off'}`
+          `Duo Optimize: Tap protection ${this.settings.enabled ? 'on' : 'off'}`
         );
       },
     });
@@ -350,8 +352,8 @@ class IphoneDuoOptimizePlugin extends Plugin {
         const { expected, actual, repaired } = this.layoutGuard.checkAndRepair();
         new Notice(
           repaired
-            ? `iPhone Duo Optimize: Layout repaired (${actual} -> ${expected})`
-            : `iPhone Duo Optimize: Layout looks fine (${actual})`
+            ? `Duo Optimize: Layout repaired (${actual} -> ${expected})`
+            : `Duo Optimize: Layout looks fine (${actual})`
         );
       },
     });
@@ -378,6 +380,10 @@ class IphoneDuoOptimizePlugin extends Plugin {
     let local = null;
     try {
       local = this.app.loadLocalStorage(LOCAL_SETTINGS_KEY);
+      if (!local || typeof local !== 'object') {
+        // Migrate settings saved under the pre-rename key
+        local = this.app.loadLocalStorage(LEGACY_LOCAL_SETTINGS_KEY);
+      }
     } catch (e) {
       local = null;
     }
@@ -423,11 +429,11 @@ class IphoneDuoOptimizePlugin extends Plugin {
   // Add or remove the style that hides the tab bar in the tablet layout
   applyTabBarStyle() {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
-    let el = doc.getElementById('iphone-duo-optimize-style');
+    let el = doc.getElementById('duo-optimize-style');
     if (this.settings.hideTabBarOnTablet) {
       if (!el) {
         el = doc.createElement('style');
-        el.id = 'iphone-duo-optimize-style';
+        el.id = 'duo-optimize-style';
         doc.head.appendChild(el);
       }
       el.textContent =
@@ -440,7 +446,7 @@ class IphoneDuoOptimizePlugin extends Plugin {
 
   removeTabBarStyle() {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
-    const el = doc.getElementById('iphone-duo-optimize-style');
+    const el = doc.getElementById('duo-optimize-style');
     if (el) el.remove();
   }
 
@@ -450,7 +456,7 @@ class IphoneDuoOptimizePlugin extends Plugin {
     await this.saveSettings();
     this.applyTabBarStyle();
     new Notice(
-      `iPhone Duo Optimize: Tab bar ${this.settings.hideTabBarOnTablet ? 'hidden' : 'shown'}`
+      `Duo Optimize: Tab bar ${this.settings.hideTabBarOnTablet ? 'hidden' : 'shown'}`
     );
   }
 
@@ -518,7 +524,7 @@ class IphoneDuoOptimizePlugin extends Plugin {
     if (!Platform.isMobile) return;
     if (!this.settings.showTabToggleButton && !this.settings.showSidebarButtons) return;
     const toggle = this.makeFloatingButton(
-      'iphone-duo-optimize-tab-toggle',
+      'duo-optimize-tab-toggle',
       'panel-top',
       'Tab',
       'Toggle tab bar',
@@ -527,7 +533,7 @@ class IphoneDuoOptimizePlugin extends Plugin {
       }
     );
     const left = this.makeFloatingButton(
-      'iphone-duo-optimize-left-toggle',
+      'duo-optimize-left-toggle',
       'panel-left',
       'Left',
       'Toggle left sidebar',
@@ -536,7 +542,7 @@ class IphoneDuoOptimizePlugin extends Plugin {
       }
     );
     const right = this.makeFloatingButton(
-      'iphone-duo-optimize-right-toggle',
+      'duo-optimize-right-toggle',
       'panel-right',
       'Right',
       'Toggle right sidebar',
@@ -904,7 +910,7 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
   }
 }
 
-module.exports = IphoneDuoOptimizePlugin;
+module.exports = DuoOptimizePlugin;
 module.exports.GestureGate = GestureGate;
 module.exports.DEFAULT_SETTINGS = DEFAULT_SETTINGS;
 module.exports.classifyLayout = classifyLayout;
