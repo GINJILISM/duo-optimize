@@ -1,66 +1,35 @@
 # iPhone Duo Optimize
 
-Obsidian モバイル向けの小さいプラグイン。横スワイプでサイドバーを開く操作はそのまま残しつつ、タップや小さな指のブレでドロワー（サイドバー）がピクピク動いてプラグインの操作を邪魔するのを防ぎます。
+Fixes for using Obsidian Mobile on a foldable phone (developed and tested on an iPhone Duo; the same issues exist on Android foldables such as Galaxy Fold and Pixel Fold).
 
-Adds touch slop to the sidebar swipe in Obsidian Mobile: taps and small finger movements no longer make the drawer twitch, while deliberate swipes still open the sidebars.
+## Features
 
-## 何が起きていたか
+- **Tap protection (touch slop)**: On mobile, the sidebar drawer follows your finger even for short taps and small movements, which makes the screen twitch and gets in the way of plugin UI on the left side. This plugin holds back move events until the horizontal travel passes a threshold (default 36 px), so deliberate swipes still open the sidebars while taps stay calm. There is no stock setting to disable the sidebar swipe; this is the middle ground.
+- **Layout guard**: Obsidian picks the phone or tablet layout from the shortest screen dimension, and on foldables the choice can land wrong after opening or closing the device, leaving a mixed layout. The guard checks the body classes against the screen size after a resize and repairs them when they disagree (rate-limited so it never fights the app). A manual command, "Check and repair layout", is also available. An experimental option can lock the expectation to the phone layout.
+- **Hideable tab bar + floating buttons**: The top tab bar can be hidden in the unfolded (tablet) layout for a cleaner reading view. A small button in the top-right toggles it: just below the tab bar while it is shown, and in the corner (inward of the sidebar button) while it is hidden, so it never overlaps the built-in buttons. Because hiding the tab bar also hides the built-in sidebar buttons, replacement sidebar buttons appear in the top-left and top-right corners while it is hidden. All floating buttons fade out while scrolling down and reappear on scroll up or back at the very top.
+- **Tab title bar auto-off**: Optionally turns off the core "Show tab title bar" appearance setting at startup. If you turn it back on in the core settings, it stays on for that session; turning the plugin option off does not restore it.
+- **Per-device settings**: All settings are stored in per-device local storage and are never synced, so each device keeps its own values and your PC is never affected.
 
-折りたたみスマホを開いた状態など、モバイルレイアウトのまま画面が広い環境では、左側の操作（Excalidraw のキャンバスやツールバー、タスクボードの左列など）が Obsidian 標準の「横スワイプでサイドバーを開く」判定に拾われやすく、タップのたびにドロワーが開きかけて画面が揺れます。Obsidian 本体にはこのスワイプを切る設定がありません。
+## Installation
 
-## 仕組み
+Install from the Obsidian Community Plugins directory (Settings -> Community plugins -> Browse), or manually: copy `main.js` and `manifest.json` into `<your vault>/.obsidian/plugins/iphone-duo-optimize/` and enable the plugin.
 
-- 1本指のタッチについて、開始位置からの移動量を見ます。
-- 横移動が「しきい値」（既定 36px）に達するまでは、move イベントを先へ渡しません。ドロワーは指に追従しなくなります。
-- しきい値を超えたら本物のスワイプとみなして解放するので、しっかり横に引けば今までどおりサイドバーが開きます。
-- 縦方向の移動が優勢な場合はスクロールとみなして早めに解放します。
-- 2本指以上の操作と、ペン入力には干渉しません。
+## Known limits
 
-## 設定
+- The layout guard works at the CSS class level. The workspace scaffolding that Obsidian builds at startup cannot be rebuilt by a plugin, so a mixed layout can occasionally need an app restart anyway.
+- The replacement sidebar buttons use the workspace API with a fallback to the core toggle commands.
+- Tap protection is designed for one-finger touch gestures. Multi-touch and pen input are left untouched.
 
-- **タップ保護を有効にする**: オン/オフ。コマンドパレットの「タップ保護のオン/オフを切り替え」からも切り替えられます。
-- **しきい値（px）**: 大きくするとタップは安定しますが、スワイプの出だしが重く感じます。
-- **ポインターイベントにも保護をかける（実験的）**: タッチイベントだけで効かない場合に試してください。ポインターで描くプラグインの書き始めが、しきい値の分だけ遅れて見えることがあります。
-- 設定画面の下部に「このセッションで止めた move イベント」の件数が出ます。タップ保護が働いているかの目安にしてください。
+## Development
 
-## インストール（手動）
+Plain JavaScript, no build step. The decision logic (gesture gate, layout checks, settings resolution, button visibility) is kept DOM-free and covered by small tests:
 
-1. このフォルダの `main.js` と `manifest.json` を、Vault の `.obsidian/plugins/iphone-duo-optimize/` に置きます。
-2. Obsidian の設定 → コミュニティプラグインで「iPhone Duo Optimize」を有効にします。
+```
+node tests/run.js
+node tests/layout-tests.js
+node tests/settings-tests.js
+```
 
-## レイアウト監視（v0.2.0 で追加）
-
-Obsidian は画面の短辺の大きさでフォーン表示とタブレット表示を切り替えますが、折りたたみ端末では開閉のたびに判定がずれて、両方が混ざった表示になることがあります（開いているのに下部ナビが出る、など）。本体側の既知の不安定さで、従来の対処はアプリの再起動でした。
-
-このプラグインのレイアウト監視は、画面サイズの変化が落ち着いたあとに body の `is-phone` / `is-tablet` クラスと画面サイズの整合をチェックし、ずれていたらクラスを期待モードに直して、本体にも再判定させます。
-
-- **レイアウト監視を有効にする**: オン/オフ。コマンドパレットの「レイアウトの整合性をチェックして直す」から手動でも実行できます。
-- **モバイル表示に固定する（実験的）**: 画面が広くてもフォーン表示に寄せます。直せるのは表示クラスまでで、本体が起動時に組み立てる土台（ワークスペースの構成そのもの）はプラグインからは変えられません。開いた状態で表示が崩れる場合はオフにしてください。
-- **タブレット判定のしきい値（短辺 px）**: 既定 600。本体の判定も 600 前後とされています。
-- 設定画面の診断行に、修復した回数と最後のチェック結果が出ます。
-
-本体と競合して直し合いにならないよう、短時間の修復回数には上限を付けています。
-
-## タブバーを隠す（v0.3.0 で追加）
-
-「開いたとき上のタブバーを隠す」をオンにすると、タブレット表示のときだけ上のタブバーが CSS で隠れます。閉じたとき（フォーン表示）には影響しません。タブバーの端にあるサイドバーのボタンも一緒に隠れることがあります。その場合はスワイプでサイドバーを開いてください。
-
-## 切替ボタンとタブタイトルバーの自動オフ（v0.4.0 で追加）
-
-- **タブバーの切替ボタン**: タブレット表示のとき、画面の右上に小さなボタンが出ます。押すたびにタブバーの表示と非表示が切り替わります。コマンドパレットの「タブバーの表示/非表示を切り替え」からも切り替えられます。タブバーが出ている間はそのすぐ下に置くので、本体のボタン（新規タブ、タブ一覧、サイドバー）とは重なりません。
-- **サイドバーの代替ボタン（v0.6.0）**: タブバーを隠すと本体のサイドバーボタンも一緒に消えるため、隠している間は左上と右上に代わりのボタンを出します。右上では、右サイドバーのボタンが隅、切替ボタンはその内側に並びます。タブタイトルバーもオフなら隅に、オンならその下に置きます。ボタン類は下へスクロールすると透明になって消え、上へスクロールするか一番上まで戻ると再び見えます。代替ボタンは設定で消せます。
-- **タブタイトルバーの自動オフ**: 本体の「外観 → タブタイトルバーを表示」（内部キー `showViewHeader`）を、アプリ起動時にオフへ寄せます。既定はオンです。途中で本体の設定をオンに戻した場合は、そのセッションでは触りません。自動オフを切ってもタイトルバーは戻らないので、戻すときは本体の設定からどうぞ。モバイルでのみ働き、本体側の現在値が読み取れないときは何もしません。
-
-## 設定は端末ごと（v0.3.0 で変更）
-
-設定は端末ごとの保存領域（localStorage）に保存され、同期されません。端末ごとに違う値を保てるので、モバイルで変えた設定が PC に影響することはありません。初回起動時だけ、旧バージョンの data.json（同期対象）があれば、その値を引き継ぎます。
-
-## 制限と注意
-
-- Obsidian 本体のタッチ処理より手前でイベントを止める方式のため、本体のアップデートで内部の仕組みが変わると効かなくなる可能性があります。
-- touchmove を使う他のプラグインは、しきい値未満の小さな動きが届かなくなります（Excalidraw などポインターイベント方式のプラグインは影響を受けません）。
-- 効果は端末・ビューによって異なるため、実機での確認を前提とした実験的な実装です。
-
-## ライセンス
+## License
 
 MIT

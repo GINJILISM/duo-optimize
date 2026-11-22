@@ -3,45 +3,49 @@
 /*
  * iPhone Duo Optimize
  *
- * 折りたたみスマホで Obsidian モバイルを使うときの困りごとを直す。
+ * Fixes annoyances when using Obsidian Mobile on a foldable phone.
  *
- * 1. タップ保護（touch slop）
- *    サイドバーを開く横スワイプは、短いタッチや小さな指のブレでも
- *    ドロワーが指に追従して動き、プラグインの左側の操作と競合する。
- *    横移動がしきい値を超えるまでは move イベントを先へ渡さないことで、
- *    スワイプ自体は残したままタップのピクつきだけを止める。
+ * 1. Tap protection (touch slop)
+ *    The horizontal swipe that opens a sidebar makes the drawer follow
+ *    your finger even for short taps and small finger movements, which
+ *    fights with plugin UI placed on the left side of the screen.
+ *    By not forwarding move events until the horizontal travel passes a
+ *    threshold, deliberate swipes keep working while taps stop twitching.
  *
- * 2. レイアウト監視
- *    Obsidian は画面の短辺の大きさでフォーン表示とタブレット表示を
- *    切り替えるが、折りたたみ端末では開閉のたびに判定がずれて、
- *    両方が混ざった表示になることがある（本体側の既知の不安定さで、
- *    直すには再起動が要るとされる）。このプラグインは resize の後に
- *    body の is-phone / is-tablet クラスと画面サイズの整合をチェックし、
- *    ずれていたらクラスを期待モードに直して resize を再送する。
- *    あわせて「モバイル表示に固定（実験的）」も用意する。ただし固定は
- *    クラス単位の見た目までで、本体が起動時に組み立てる土台
- *    （ワークスペースの構成そのもの）はプラグインからは変えられない。
+ * 2. Layout guard
+ *    Obsidian switches between phone and tablet layouts based on the
+ *    shortest screen dimension, but on foldables the decision can land
+ *    wrong after opening or closing the device, leaving a mixed layout
+ *    (a known core instability; the official workaround is a restart).
+ *    This plugin checks, after a resize, that the body classes
+ *    (is-phone / is-tablet) agree with the screen size, and repairs the
+ *    classes and re-dispatches a resize event when they do not.
+ *    An experimental "lock to phone layout" option is also provided.
+ *    The lock only affects classes: the workspace scaffolding that the
+ *    core builds at startup cannot be changed by a plugin.
  *
- * 3. タブバーを隠す＋フローティングボタン
- *    開いたとき（タブレット表示）の上のタブバーを CSS で隠す。
- *    閉じたとき（フォーン表示）には影響しない。右上の小さなボタンから
- *    表示と非表示をその場で切り替えられる。タブバーを隠すと本体の
- *    サイドバーボタンも一緒に消えるため、隠している間は左上と右上に
- *    代わりのサイドバーボタンを出す（右上の切替ボタンとは重ならない
- *    並びにする）。ボタン類は下スクロールで隠れ、上スクロールと
- *    一番上で再び見える。
+ * 3. Hideable tab bar + floating buttons
+ *    Hides the top tab bar in the unfolded (tablet) layout via CSS.
+ *    The folded (phone) layout is not affected. A small button in the
+ *    top-right toggles the tab bar on the spot. Because the built-in
+ *    sidebar buttons disappear together with the tab bar, replacement
+ *    sidebar buttons are shown in the top-left and top-right corners
+ *    while the bar is hidden (arranged so they never overlap the tab
+ *    toggle button). The buttons fade out while scrolling down and
+ *    reappear on scroll up or back at the very top.
  *
- * 4. タブタイトルバーの自動オフ
- *    本体の「外観 → タブタイトルバーを表示」（内部キー showViewHeader）を、
- *    起動時にオフへ寄せる。折りたたみでは画面を広く使うほうが快適なため。
- *    途中で本体設定をオンに戻した場合は、そのセッションでは触らない。
+ * 4. Tab title bar auto-off
+ *    Turns off the core "Show tab title bar" appearance setting
+ *    (internal key: showViewHeader) at startup, since screen space is
+ *    precious on a foldable. If you turn the core setting back on
+ *    mid-session, it stays on for that session.
  *
- * 設定は端末ごとの保存領域（localStorage）に置き、同期しない。
- * 端末ごとに違う値を保てるので、PC など他の端末に影響しない。
- * 初回だけ、旧バージョンの data.json（同期対象）があれば引き継ぐ。
+ * Settings are stored per device (localStorage) and never synced, so
+ * each device keeps its own values and your PC is never affected.
+ * On first run, values from the old data.json (synced) are migrated.
  */
 
-// テストから判定ロジックだけ読み込めるよう、require の失敗を許容する。
+// Allow tests to load the pure logic without the Obsidian API present.
 let ObsidianApi = {};
 try {
   ObsidianApi = require('obsidian');
@@ -58,33 +62,33 @@ try {
 const { Plugin, PluginSettingTab, Setting, Notice, Platform, setIcon } = ObsidianApi;
 
 const LOCAL_SETTINGS_KEY = 'iphone-duo-optimize:settings';
-// 本体設定「タブタイトルバーを表示」の内部キー（旧名 Show view header）
+// Internal key of the core "Show tab title bar" setting (formerly "Show view header")
 const TITLE_BAR_CONFIG_KEY = 'showViewHeader';
 
 const DEFAULT_SETTINGS = {
-  // タップ保護
+  // Tap protection
   enabled: true,
-  // 横移動がこの距離（px）を超えるまではドロワーが指に追従しない
+  // Horizontal travel (px) required before the drawer starts following the finger
   threshold: 36,
-  // 実験的: タッチで効かない場合にポインターイベントにも同じ保護をかける
+  // Experimental: apply the same protection to pointer events if touch events are not enough
   alsoPointer: false,
-  // レイアウト監視
+  // Layout guard
   layoutGuard: true,
-  // 実験的: 画面サイズによらずフォーン表示に固定する（クラス単位）
+  // Experimental: always expect the phone layout regardless of screen size (class level only)
   lockPhone: false,
-  // 短辺がこの px 以上ならタブレット表示が期待値（本体の判定は 600 前後）
+  // Shortest dimension (px) at or above which the tablet layout is expected (core uses ~600)
   layoutThreshold: 600,
-  // 開いたとき（タブレット表示）の上のタブバーを隠す
+  // Hide the top tab bar when unfolded (tablet layout)
   hideTabBarOnTablet: false,
-  // タブバーの表示を切り替える右上ボタンを出す
+  // Show the top-right button that toggles the tab bar
   showTabToggleButton: true,
-  // タブバーを隠したとき、隅にサイドバーを開くボタンを出す
+  // Show corner sidebar buttons while the tab bar is hidden
   showSidebarButtons: true,
-  // 本体のタブタイトルバーを起動時に自動でオフにする
+  // Turn the core tab title bar setting off at startup
   autoOffTabTitleBar: true,
 };
 
-// --- ジェスチャー判定（DOM から切り離した状態機械。tests/run.js で検証する） ---
+// --- Gesture state machine (DOM-free; verified by tests/run.js) ---
 class GestureGate {
   constructor() {
     this.tracking = false;
@@ -95,7 +99,7 @@ class GestureGate {
 
   start(x, y, touchCount) {
     if (touchCount !== 1) {
-      // 2本指以上はピンチ等に任せて干渉しない
+      // Two or more fingers: leave pinch etc. alone
       this.tracking = false;
       this.released = true;
       return;
@@ -106,18 +110,18 @@ class GestureGate {
     this.startY = y;
   }
 
-  // この move を止めるべきなら true を返す
+  // Returns true when this move event should be swallowed
   move(x, y, threshold) {
     if (!this.tracking || this.released) return false;
     const adx = Math.abs(x - this.startX);
     const ady = Math.abs(y - this.startY);
     if (ady >= 10 && ady > adx) {
-      // 縦方向が優勢 = スクロールとみなして解放
+      // Vertical-dominant: treat as scroll and release
       this.released = true;
       return false;
     }
     if (adx >= threshold && adx >= ady) {
-      // 本物の横スワイプとみなして解放
+      // A real horizontal swipe: release
       this.released = true;
       return false;
     }
@@ -130,14 +134,14 @@ class GestureGate {
   }
 }
 
-// --- レイアウト判定（純粋関数。tests/layout-tests.js で検証する） ---
+// --- Layout decisions (pure functions; verified by tests/layout-tests.js) ---
 
-// 画面の短辺から期待されるモードを返す
+// Expected mode from the shortest screen dimension
 function classifyLayout(minDimension, threshold) {
   return minDimension >= threshold ? 'tablet' : 'phone';
 }
 
-// body クラスの状態から現在のモードを読む。両方ある場合は混在（mixed）
+// Current mode from body classes. Both present means a mixed layout.
 function bodyModeFromClasses(hasPhone, hasTablet) {
   if (hasPhone && hasTablet) return 'mixed';
   if (hasPhone) return 'phone';
@@ -145,19 +149,19 @@ function bodyModeFromClasses(hasPhone, hasTablet) {
   return 'unknown';
 }
 
-// 設定と画面サイズから、あるべきモードを決める
+// The mode that should be active, given settings and screen size
 function resolveExpectedMode({ lockPhone, minDimension, threshold }) {
   if (lockPhone) return 'phone';
   return classifyLayout(minDimension, threshold);
 }
 
-// 期待モードと現在モードが食い違っていれば修復が必要
+// A repair is needed when expected and actual modes disagree
 function needsRepair(expected, actual) {
   return expected !== actual;
 }
 
-// --- 設定の解決（純粋関数。tests/settings-tests.js で検証する） ---
-// 端末ローカルの値があればそれを使い、無ければ旧 data.json の値を引き継ぐ
+// --- Settings resolution (pure function; verified by tests/settings-tests.js) ---
+// Per-device values win; otherwise migrate the old synced data.json once.
 function resolveSettings(local, synced) {
   if (local && typeof local === 'object') {
     return Object.assign({}, DEFAULT_SETTINGS, local);
@@ -165,15 +169,15 @@ function resolveSettings(local, synced) {
   return Object.assign({}, DEFAULT_SETTINGS, synced || {});
 }
 
-// タブタイトルバーを自動でオフにすべきか。
-// 本体側の現在値が読み取れない（undefined）ときは、キーが変わった
-// 可能性があるので触らない。
+// Whether the tab title bar should be turned off automatically.
+// When the current value cannot be read (undefined), the key may have
+// changed upstream, so do not touch anything.
 function shouldAutoOffTitleBar({ enabled, isMobile, current }) {
   return Boolean(enabled) && Boolean(isMobile) && current === true;
 }
 
-// スクロール位置の変化から、フローティングボタンを出すか隠すかを決める。
-// 一番上では常に出す。下へのスクロールで隠し、上へのスクロールで出す。
+// Decide whether the floating buttons show or hide from scroll movement.
+// Always show at the very top; hide on scroll down; show on scroll up.
 function scrollButtonAction(lastTop, top, topThreshold = 4, delta = 2) {
   if (top <= topThreshold) return 'show';
   if (lastTop == null) return 'keep';
@@ -182,9 +186,9 @@ function scrollButtonAction(lastTop, top, topThreshold = 4, delta = 2) {
   return 'keep';
 }
 
-// フローティングボタンの出し分け。
-// サイドバーの代替ボタンは、タブバーを隠している間だけ出す
-// （出ている間は本体のボタンがあるため）。
+// Which floating buttons to show.
+// The replacement sidebar buttons only appear while the tab bar is
+// hidden (while it is shown, the built-in buttons are available).
 function floatingButtonsVisibility({ isTablet, tabBarHidden, showToggle, showSidebar }) {
   const base = Boolean(isTablet);
   const sidebar = base && Boolean(tabBarHidden) && Boolean(showSidebar);
@@ -195,21 +199,21 @@ function floatingButtonsVisibility({ isTablet, tabBarHidden, showToggle, showSid
   };
 }
 
-// フローティングボタンの上端オフセット（px、セーフエリアは別に足す）。
-// タブバーが出ている間はその下に置く。隠したときは、タブタイトルバーも
-// オフなら隅に、オンならその下に置く。
+// Top offset (px) for the floating buttons; the safe-area inset is added separately.
+// Below the tab bar while it is shown. When hidden: in the corner if the
+// tab title bar is off too, otherwise below the title bar.
 function floatingTopOffset({ tabBarHidden, titleBarOff }) {
   if (!tabBarHidden) return 46;
   return titleBarOff ? 6 : 46;
 }
 
-// 切替ボタンの右端オフセット（px）。
-// 右サイドバーの代替ボタンと並ぶときは、その分だけ内側にずらす。
+// Right offset (px) for the tab toggle button.
+// Shifts inward when it sits next to the right sidebar button.
 function tabToggleRightOffset({ tabBarHidden, sidebarButtons }) {
   return tabBarHidden && sidebarButtons ? 44 : 6;
 }
 
-// --- レイアウト監視（DOM 側の配線） ---
+// --- Layout guard (DOM wiring) ---
 class LayoutGuard {
   constructor(plugin) {
     this.plugin = plugin;
@@ -229,7 +233,7 @@ class LayoutGuard {
     win.addEventListener('resize', onResize);
     doc.addEventListener('visibilitychange', onVisibility);
     this.handlers = { win, doc, onResize, onVisibility };
-    // 起動直後にも1回だけ確認する
+    // Check once shortly after startup as well
     this.scheduleCheck(1500);
   }
 
@@ -268,24 +272,24 @@ class LayoutGuard {
     });
   }
 
-  // 本体と競合して直し合いにならないよう、短時間の修復回数に上限を付ける
+  // Cap repairs per time window so the plugin never fights the app
   repairAllowed(now) {
     this.repairTimes = this.repairTimes.filter((t) => now - t < 10000);
     return this.repairTimes.length < 3;
   }
 
-  // 戻り値: { expected, actual, repaired }
+  // Returns { expected, actual, repaired }
   checkAndRepair() {
     const expected = this.expectedMode();
     const actual = this.currentBodyMode();
     const plugin = this.plugin;
-    plugin.lastLayoutCheck = `期待 ${expected} / 現在 ${actual}`;
+    plugin.lastLayoutCheck = `expected ${expected} / actual ${actual}`;
     if (!needsRepair(expected, actual)) {
       return { expected, actual, repaired: false };
     }
     const now = Date.now();
     if (!this.repairAllowed(now)) {
-      plugin.lastLayoutCheck += '（競合のため修復を保留）';
+      plugin.lastLayoutCheck += ' (repair deferred to avoid fighting the app)';
       return { expected, actual, repaired: false };
     }
     this.repairTimes.push(now);
@@ -297,10 +301,10 @@ class LayoutGuard {
       body.classList.add('is-tablet');
       body.classList.remove('is-phone');
     }
-    // 本体側のレイアウト処理にも再判定させる
+    // Let the core layout code re-evaluate as well
     window.dispatchEvent(new Event('resize'));
     plugin.layoutRepairCount++;
-    plugin.lastLayoutCheck += ' → 修復した';
+    plugin.lastLayoutCheck += ' -> repaired';
     return { expected, actual, repaired: true };
   }
 }
@@ -310,7 +314,7 @@ class IphoneDuoOptimizePlugin extends Plugin {
     await this.loadSettings();
     this.swallowedCount = 0;
     this.layoutRepairCount = 0;
-    this.lastLayoutCheck = 'まだ';
+    this.lastLayoutCheck = 'not yet';
     this.touchGate = new GestureGate();
     this.pointerGate = new GestureGate();
     this.handlers = null;
@@ -328,33 +332,33 @@ class IphoneDuoOptimizePlugin extends Plugin {
 
     this.addCommand({
       id: 'toggle-tap-shield',
-      name: 'タップ保護のオン/オフを切り替え',
+      name: 'Toggle tap protection',
       callback: async () => {
         this.settings.enabled = !this.settings.enabled;
         await this.saveSettings();
         this.applyShieldState();
         new Notice(
-          `iPhone Duo Optimize: タップ保護を${this.settings.enabled ? 'オン' : 'オフ'}にしました`
+          `iPhone Duo Optimize: Tap protection ${this.settings.enabled ? 'on' : 'off'}`
         );
       },
     });
 
     this.addCommand({
       id: 'repair-layout',
-      name: 'レイアウトの整合性をチェックして直す',
+      name: 'Check and repair layout',
       callback: () => {
         const { expected, actual, repaired } = this.layoutGuard.checkAndRepair();
         new Notice(
           repaired
-            ? `iPhone Duo Optimize: レイアウトを直しました（${actual} → ${expected}）`
-            : `iPhone Duo Optimize: レイアウトは正常です（${actual}）`
+            ? `iPhone Duo Optimize: Layout repaired (${actual} -> ${expected})`
+            : `iPhone Duo Optimize: Layout looks fine (${actual})`
         );
       },
     });
 
     this.addCommand({
       id: 'toggle-tab-bar',
-      name: 'タブバーの表示/非表示を切り替え',
+      name: 'Toggle tab bar visibility',
       callback: async () => {
         await this.toggleTabBar();
       },
@@ -377,7 +381,7 @@ class IphoneDuoOptimizePlugin extends Plugin {
     } catch (e) {
       local = null;
     }
-    // 端末ローカルに値が無ければ、旧バージョンの data.json から一度だけ引き継ぐ
+    // Migrate from the old data.json once, when no per-device value exists yet
     let synced = null;
     if (!local || typeof local !== 'object') {
       try {
@@ -396,7 +400,7 @@ class IphoneDuoOptimizePlugin extends Plugin {
     try {
       this.app.saveLocalStorage(LOCAL_SETTINGS_KEY, this.settings);
     } catch (e) {
-      // 保存に失敗しても動作は続ける
+      // Keep running even if persisting fails
     }
   }
 
@@ -411,12 +415,12 @@ class IphoneDuoOptimizePlugin extends Plugin {
 
   applyLayoutGuardState() {
     if (!this.layoutGuard) return;
-    // デスクトップではレイアウト監視は不要
+    // The layout guard is only needed on mobile
     if (this.settings.layoutGuard && Platform.isMobile) this.layoutGuard.attach();
     else this.layoutGuard.detach();
   }
 
-  // 開いたとき（タブレット表示）のタブバーを隠すスタイルを出し入れする
+  // Add or remove the style that hides the tab bar in the tablet layout
   applyTabBarStyle() {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
     let el = doc.getElementById('iphone-duo-optimize-style');
@@ -440,17 +444,17 @@ class IphoneDuoOptimizePlugin extends Plugin {
     if (el) el.remove();
   }
 
-  // タブバーの表示状態を切り替える（ボタンとコマンドの共通処理）
+  // Shared by the floating button and the command
   async toggleTabBar() {
     this.settings.hideTabBarOnTablet = !this.settings.hideTabBarOnTablet;
     await this.saveSettings();
     this.applyTabBarStyle();
     new Notice(
-      `iPhone Duo Optimize: タブバーを${this.settings.hideTabBarOnTablet ? '隠しました' : '表示しました'}`
+      `iPhone Duo Optimize: Tab bar ${this.settings.hideTabBarOnTablet ? 'hidden' : 'shown'}`
     );
   }
 
-  // サイドバーの開閉。本体の split API を使い、駄目ならコマンドで代替する
+  // Toggle a sidebar via the workspace API, falling back to the core command
   toggleSidebar(side) {
     const ws = this.app.workspace;
     const split = side === 'left' ? ws.leftSplit : ws.rightSplit;
@@ -470,7 +474,7 @@ class IphoneDuoOptimizePlugin extends Plugin {
           side === 'left' ? 'app:toggle-left-sidebar' : 'app:toggle-right-sidebar'
         );
       } catch (e) {
-        // どちらも使えない環境では何もしない
+        // Nothing more we can do in this environment
       }
     }
   }
@@ -483,7 +487,7 @@ class IphoneDuoOptimizePlugin extends Plugin {
     try {
       setIcon(el, icon);
     } catch (e) {
-      // アイコンが無い環境では文字で代用する
+      // Fall back to text when the icon is unavailable
     }
     if (!el.querySelector('svg')) {
       el.textContent = fallbackText;
@@ -508,7 +512,7 @@ class IphoneDuoOptimizePlugin extends Plugin {
     return el;
   }
 
-  // フローティングボタン一式（切替＋左右サイドバー）を用意する
+  // Set up the floating buttons (tab toggle + left/right sidebar)
   setupFloatingButtons() {
     this.teardownFloatingButtons();
     if (!Platform.isMobile) return;
@@ -516,8 +520,8 @@ class IphoneDuoOptimizePlugin extends Plugin {
     const toggle = this.makeFloatingButton(
       'iphone-duo-optimize-tab-toggle',
       'panel-top',
-      'タブ',
-      'タブバーの表示を切り替え',
+      'Tab',
+      'Toggle tab bar',
       () => {
         this.toggleTabBar();
       }
@@ -525,8 +529,8 @@ class IphoneDuoOptimizePlugin extends Plugin {
     const left = this.makeFloatingButton(
       'iphone-duo-optimize-left-toggle',
       'panel-left',
-      '左',
-      '左サイドバーを開閉',
+      'Left',
+      'Toggle left sidebar',
       () => {
         this.toggleSidebar('left');
       }
@@ -534,8 +538,8 @@ class IphoneDuoOptimizePlugin extends Plugin {
     const right = this.makeFloatingButton(
       'iphone-duo-optimize-right-toggle',
       'panel-right',
-      '右',
-      '右サイドバーを開閉',
+      'Right',
+      'Toggle right sidebar',
       () => {
         this.toggleSidebar('right');
       }
@@ -544,10 +548,10 @@ class IphoneDuoOptimizePlugin extends Plugin {
     right.style.right = '6px';
     this.floatingButtons = { toggle, left, right };
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
-    // スクロールでボタンを出し隠しするための監視
+    // Watch scrolling to fade the buttons in and out
     this.scrollHandler = (e) => this.handleScrollForButton(e);
     doc.addEventListener('scroll', this.scrollHandler, { capture: true, passive: true });
-    // body のクラス変化（フォーン⇔タブレット切替）に追随する
+    // Follow body class changes (phone <-> tablet layout switches)
     this.buttonObserver = new MutationObserver(() => this.updateFloatingButtons());
     this.buttonObserver.observe(doc.body, { attributes: true, attributeFilter: ['class'] });
     this.updateFloatingButtons();
@@ -603,8 +607,8 @@ class IphoneDuoOptimizePlugin extends Plugin {
         el.style.opacity = '0.55';
       }
     }
-    // 切替ボタンは、タブバーを隠している間は濃くして状態を示す。
-    // 右サイドバーの代替ボタンと並ぶときは、その分だけ内側にずらす
+    // Make the toggle button fully opaque while the tab bar is hidden,
+    // and shift it inward when it sits next to the right sidebar button
     if (b.toggle) {
       if (vis.toggle && !this.buttonScrollHidden && tabBarHidden) {
         b.toggle.style.opacity = '1';
@@ -615,7 +619,7 @@ class IphoneDuoOptimizePlugin extends Plugin {
     }
   }
 
-  // スクロール方向を見て、ボタンの出し隠しを切り替える
+  // Show or hide the buttons based on scroll direction
   handleScrollForButton(e) {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
     const target = e.target;
@@ -639,7 +643,7 @@ class IphoneDuoOptimizePlugin extends Plugin {
     }
   }
 
-  // 本体のタブタイトルバー設定を読む。読めなければ undefined
+  // Read the core tab title bar setting; undefined when unreadable
   readTitleBarConfig() {
     try {
       return this.app.vault.getConfig(TITLE_BAR_CONFIG_KEY);
@@ -648,7 +652,7 @@ class IphoneDuoOptimizePlugin extends Plugin {
     }
   }
 
-  // 自動オフの条件を満たすときだけ、本体設定をオフへ寄せる
+  // Turn the core setting off only when every condition holds
   applyAutoOffTitleBar() {
     const current = this.readTitleBarConfig();
     const should = shouldAutoOffTitleBar({
@@ -747,17 +751,17 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
     containerEl.empty();
 
     containerEl.createEl('p', {
-      text: 'このプラグインの設定は端末ごとに保存され、同期されません。PC など他の端末には影響しません。',
+      text: 'Settings for this plugin are stored per device and are not synced, so they never affect your PC or other devices.',
     });
 
-    containerEl.createEl('h3', { text: 'タップ保護' });
+    containerEl.createEl('h3', { text: 'Tap protection' });
     containerEl.createEl('p', {
-      text: '横スワイプでサイドバーを開く操作はそのままに、タップや小さな指のブレでドロワーがピクピク動くのを防ぎます。',
+      text: 'Keeps the sidebar swipe gesture intact, while stopping the drawer from twitching under taps and small finger movements.',
     });
 
     new Setting(containerEl)
-      .setName('タップ保護を有効にする')
-      .setDesc('オフにすると Obsidian 標準の動きに戻ります。')
+      .setName('Enable tap protection')
+      .setDesc('Turn this off to return to the stock Obsidian behavior.')
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.enabled).onChange(async (value) => {
           this.plugin.settings.enabled = value;
@@ -767,9 +771,9 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('しきい値（px）')
+      .setName('Threshold (px)')
       .setDesc(
-        '横移動がこの距離を超えるまでは、サイドバーが指に追従しません。大きくするとタップは安定しますが、スワイプの出だしが重く感じます。'
+        'The sidebar does not follow your finger until the horizontal movement passes this distance. Larger values make taps steadier but swipes feel heavier at the start.'
       )
       .addSlider((slider) =>
         slider
@@ -783,9 +787,9 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('ポインターイベントにも保護をかける（実験的）')
+      .setName('Also protect pointer events (experimental)')
       .setDesc(
-        'タッチイベントだけで効かない場合に試してください。Excalidraw などポインターで描くプラグインの書き始めが、しきい値の分だけ遅れて見えることがあります。ペンの入力には影響しません。'
+        'Try this if touch events alone are not enough. Drawing plugins that use pointer events (such as Excalidraw) may appear to start strokes late by the threshold amount. Pen input is not affected.'
       )
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.alsoPointer).onChange(async (value) => {
@@ -796,14 +800,14 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
         })
       );
 
-    containerEl.createEl('h3', { text: 'レイアウト監視' });
+    containerEl.createEl('h3', { text: 'Layout guard' });
     containerEl.createEl('p', {
-      text: '開閉のあとにフォーン表示とタブレット表示が混ざることがあるため、画面サイズと表示モードの整合をチェックして、ずれていたら直します。',
+      text: 'After folding or unfolding, the phone and tablet layouts can end up mixed. The guard checks that the layout mode agrees with the screen size and repairs it when it does not.',
     });
 
     new Setting(containerEl)
-      .setName('レイアウト監視を有効にする')
-      .setDesc('画面サイズが変わったあと、少し待ってから整合性をチェックします。')
+      .setName('Enable layout guard')
+      .setDesc('Checks consistency shortly after the screen size changes.')
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.layoutGuard).onChange(async (value) => {
           this.plugin.settings.layoutGuard = value;
@@ -813,9 +817,9 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('モバイル表示に固定する（実験的）')
+      .setName('Lock to phone layout (experimental)')
       .setDesc(
-        '画面が広くてもフォーン表示に寄せます。直せるのは表示クラスまでで、本体が起動時に組む土台は変わりません。開いた状態で表示が崩れる場合はオフにしてください。'
+        'Expects the phone layout even on a wide screen. Only the layout classes can be changed; the scaffolding the core builds at startup stays as it is. Turn this off if the unfolded layout breaks.'
       )
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.lockPhone).onChange(async (value) => {
@@ -826,9 +830,9 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('タブレット判定のしきい値（短辺 px）')
+      .setName('Tablet threshold (shortest side, px)')
       .setDesc(
-        '画面の短辺がこの値以上ならタブレット表示が正しいとみなします。本体の判定は 600 前後とされています。'
+        'At or above this shortest-side size, the tablet layout is considered correct. The core decision is believed to be around 600.'
       )
       .addSlider((slider) =>
         slider
@@ -842,13 +846,11 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
           })
       );
 
-    containerEl.createEl('h3', { text: '表示' });
+    containerEl.createEl('h3', { text: 'Appearance' });
 
     new Setting(containerEl)
-      .setName('開いたとき上のタブバーを隠す')
-      .setDesc(
-        'タブレット表示のときだけ、上のタブバーを隠します。閉じたときの表示には影響しません。'
-      )
+      .setName('Hide the top tab bar when unfolded')
+      .setDesc('Hides the top tab bar in the tablet layout only. The folded layout is not affected.')
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.hideTabBarOnTablet).onChange(async (value) => {
           this.plugin.settings.hideTabBarOnTablet = value;
@@ -858,9 +860,9 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('タブバーの切替ボタンを出す')
+      .setName('Show the tab bar toggle button')
       .setDesc(
-        'タブレット表示のとき、画面の右上に小さなボタンを出します。押すたびにタブバーの表示と非表示が切り替わります。タブバーが出ている間はそのすぐ下に、隠している間は右上の隅に（サイドバーのボタンの内側に）置くので、本体のボタンとは重なりません。コマンドパレットの「タブバーの表示/非表示を切り替え」からも切り替えられます。'
+        'Shows a small button in the top-right in the tablet layout. Each tap toggles the tab bar. While the bar is shown, the button sits just below it; while hidden, it moves into the top-right corner (inward of the sidebar button), so it never overlaps the built-in buttons. The "Toggle tab bar visibility" command does the same.'
       )
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.showTabToggleButton).onChange(async (value) => {
@@ -871,9 +873,9 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('タブバーを隠したとき隅にサイドバーのボタンを出す')
+      .setName('Show sidebar buttons in the corners while the tab bar is hidden')
       .setDesc(
-        'タブバーを隠すと、本体のサイドバーを開くボタンも一緒に消えます。その間の代わりとして、左上と右上に小さなボタンを出します。下へスクロールするとボタン類は透明になり、上へスクロールするか一番上まで戻ると再び見えます。'
+        'Hiding the tab bar also hides the built-in sidebar buttons, so small replacement buttons appear in the top-left and top-right corners while it is hidden. The buttons fade out while scrolling down and reappear on scroll up or back at the very top.'
       )
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.showSidebarButtons).onChange(async (value) => {
@@ -884,9 +886,9 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('タブタイトルバーを自動でオフにする')
+      .setName('Turn the tab title bar off automatically')
       .setDesc(
-        '本体の「外観 → タブタイトルバーを表示」を、アプリ起動時にオフへ寄せます。途中で本体の設定をオンに戻した場合は、そのセッションではそのままになります。この自動オフを切ってもタイトルバーは戻らないので、戻すときは本体の設定からどうぞ。'
+        'Turns off the core "Appearance -> Show tab title bar" setting at app startup. If you turn the core setting back on, it stays on for that session. Turning this auto-off setting off does not restore the title bar; use the core setting to bring it back.'
       )
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.autoOffTabTitleBar).onChange(async (value) => {
@@ -897,7 +899,7 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
       );
 
     containerEl.createEl('p', {
-      text: `診断: 止めた move イベントは ${this.plugin.swallowedCount} 件、レイアウト修復は ${this.plugin.layoutRepairCount} 件、最後のチェックは「${this.plugin.lastLayoutCheck}」です。設定を開き直すと更新されます。`,
+      text: `Diagnostics: ${this.plugin.swallowedCount} move events swallowed, ${this.plugin.layoutRepairCount} layout repairs, last check: "${this.plugin.lastLayoutCheck}". Reopen the settings to refresh.`,
     });
   }
 }
