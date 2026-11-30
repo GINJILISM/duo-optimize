@@ -42,27 +42,28 @@
  *
  * 5. Display scale
  *    A floating button in the top-left opens a small panel with two
- *    sliders. The UI scale applies CSS zoom to the app container, so
- *    elements and text grow or shrink together and the layout reflows
- *    (unlike the core font size setting, which only changes text).
- *    Menus, modals and this plugin's own buttons and panel live
- *    outside the app container, so they always stay at stock size and
- *    reachable, and a "Reset display scale" command offers a way back
- *    from the command palette. The range focuses on shrinking
- *    (60-110%). The font scale then trims text only, on top of the UI
- *    scale: the core font size variables are measured in real pixels
- *    with a probe element and rewritten, multiplied, in a style
- *    element with !important, so the core cannot override them back.
- *    At UI 80% and font 100%, the text ends up at 80% too, and the
- *    font slider adjusts it from there.
+ *    sliders. The UI scale applies CSS zoom to the body, so the whole
+ *    interface — elements and text, menus and modals included — grows
+ *    or shrinks together and the layout reflows to fill the screen
+ *    (unlike the core font size setting, which only changes text, and
+ *    unlike zooming a sub-element, which leaves a gap where the
+ *    shrunken box ends). The plugin's own buttons and panel counter
+ *    the zoom with the inverse factor, so they always stay at stock
+ *    size and reachable, and a "Reset display scale" command offers
+ *    a way back from the command palette. The range focuses on
+ *    shrinking (60-110%). The font scale then trims text only, on
+ *    top of the UI scale: the core font size variables are measured
+ *    in real pixels with a probe element and rewritten, multiplied,
+ *    in a style element with !important, so the core cannot override
+ *    them back. At UI 80% and font 100%, the text ends up at 80%
+ *    too, and the font slider adjusts it from there.
  *
- * 6. Wide notes, margins kept
- *    An option to let notes (editor and reading view) use the full
- *    width of a wide screen on this device only, while keeping the
- *    original side margins: the file line width variable is opened
- *    up and the content sizers are uncapped, but the file margins
- *    variable is left untouched. Like turning the core "Readable
- *    line length" setting off, but per device, and with margins.
+ * 6. Wide notes, margins kept (always on, mobile only)
+ *    Notes (editor and reading view) use the full width of a wide
+ *    screen while keeping the original side margins: the file line
+ *    width variable is opened up and the content sizers are
+ *    uncapped, but the file margins variable is left untouched.
+ *    Scoped to mobile, so the desktop layout is not affected.
  *
  * Settings are stored per device (localStorage) and never synced, so
  * each device keeps its own values and your PC is never affected.
@@ -120,8 +121,6 @@ const DEFAULT_SETTINGS = {
   showScaleButton: true,
   // One-time scale reset marker (see loadSettings); '' = not done yet
   scaleResetFor: '',
-  // Widen notes to the full screen on this device, margins kept
-  fullWidthNotes: false,
 };
 
 // --- Gesture state machine (DOM-free; verified by tests/run.js) ---
@@ -289,19 +288,21 @@ function effectiveFontPercent(uiScale, fontScale) {
   return Math.round(clampUiScale(uiScale) * clampFontScale(fontScale) * 100);
 }
 
-// Zooming a non-root element scales its rendered box, so at 80% the
-// app container would only cover 80% of the screen and leave a gap.
-// Compensate by growing the layout box by the inverse factor: the
-// rendered size lands back at exactly 100% of the screen.
-function scaleCompensationPercent(uiScale) {
-  return Math.round((100 / clampUiScale(uiScale)) * 100) / 100;
+// The plugin's own floating UI lives under the zoomed body, so it
+// counters the UI scale with this inverse factor and stays at stock
+// size (an empty string means: no countering, at 100%).
+function counterZoomFactor(uiScale) {
+  const scale = clampUiScale(uiScale);
+  if (scale === 1) return '';
+  return String(Math.round((1 / scale) * 1000) / 1000);
 }
 
 // Compose the plugin's single style element: tab bar hiding, the font
 // scale (measured base sizes, multiplied, with !important so the core
-// cannot override them back), and full-width notes. An empty string
-// means the style element should not exist at all.
-function buildCustomCss({ hideTabBar, fontBases, fontScale, fullWidthNotes }) {
+// cannot override them back), and wide notes with margins kept
+// (always on, mobile only). The style element always has content, so
+// it exists whenever the plugin is loaded.
+function buildCustomCss({ hideTabBar, fontBases, fontScale }) {
   const parts = [];
   if (hideTabBar) {
     parts.push(
@@ -319,15 +320,15 @@ function buildCustomCss({ hideTabBar, fontBases, fontScale, fullWidthNotes }) {
     }
     if (decls.length) parts.push(`.app-container { ${decls.join(' ')} }`);
   }
-  if (fullWidthNotes) {
-    // Open the line width up, but keep --file-margins as the core
-    // defines it, so the note keeps its usual side margins
-    parts.push('.app-container { --file-line-width: 100%; }');
-    parts.push(
-      'body .markdown-preview-view .markdown-preview-sizer { max-width: none !important; }'
-    );
-    parts.push('body .markdown-source-view .cm-sizer { max-width: none !important; }');
-  }
+  // Wide notes: open the line width up, but keep --file-margins as
+  // the core defines it, so the note keeps its usual side margins
+  parts.push('body.is-mobile .app-container { --file-line-width: 100%; }');
+  parts.push(
+    'body.is-mobile .markdown-preview-view .markdown-preview-sizer { max-width: none !important; }'
+  );
+  parts.push(
+    'body.is-mobile .markdown-source-view .cm-sizer { max-width: none !important; }'
+  );
   return parts.join('\n');
 }
 
@@ -504,16 +505,6 @@ class DuoOptimizePlugin extends Plugin {
       },
     });
 
-    this.addCommand({
-      id: 'toggle-full-width-notes',
-      name: 'Toggle keep margins',
-      callback: async () => {
-        await this.toggleFullWidthNotes();
-        new Notice(
-          `Duo Optimize: Keep margins ${this.settings.fullWidthNotes ? 'on' : 'off'}`
-        );
-      },
-    });
 
     this.addSettingTab(new DuoOptimizeSettingTab(this.app, this));
   }
@@ -602,7 +593,6 @@ class DuoOptimizePlugin extends Plugin {
       hideTabBar: this.settings.hideTabBarOnTablet,
       fontBases: this.fontBaseValues || {},
       fontScale: this.settings.fontScale,
-      fullWidthNotes: this.settings.fullWidthNotes,
     });
     if (css) {
       if (!el) {
@@ -659,53 +649,51 @@ class DuoOptimizePlugin extends Plugin {
 
   // --- Display scale (UI zoom + font trim) ---
 
-  // The element the scales apply to: the app container, so menus,
-  // modals and this plugin's own floating UI (all direct children of
-  // the body) stay at stock size and reachable at any scale. Falls
-  // back to the body when the container cannot be found.
+  // The element the font probe measures in: the app container, whose
+  // computed style carries the core font size variables. Falls back
+  // to the body when the container cannot be found.
   scaleTarget() {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
     return doc.querySelector('.app-container') || doc.body;
   }
 
-  // UI scale: CSS zoom on the app container scales the whole layout,
-  // text included, and reflows instead of just magnifying a bitmap.
+  // UI scale: CSS zoom on the body. Zooming the root element makes
+  // the layout area itself grow or shrink, so the interface reflows
+  // to fill the screen at any scale; zooming a sub-element instead
+  // scales its rendered box and leaves a gap where the box ends
+  // (seen with the app container in Hearth dashboards). The plugin's
+  // own floating UI counters the zoom (see counterZoomFactor).
   applyUiScale() {
-    const el = this.scaleTarget();
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
     const scale = clampUiScale(this.settings.uiScale);
     this.settings.uiScale = scale;
     if (scale === 1) {
-      el.style.removeProperty('zoom');
-      el.style.removeProperty('width');
-      el.style.removeProperty('height');
+      doc.body.style.removeProperty('zoom');
       this.uiScaleEffective = null;
     } else {
-      el.style.setProperty('zoom', String(scale));
-      // Grow the layout box by the inverse factor, so the zoomed
-      // rendering still covers the whole screen (no gap at the
-      // bottom or the side)
-      const comp = `${scaleCompensationPercent(scale)}%`;
-      el.style.setProperty('width', comp);
-      el.style.setProperty('height', comp);
+      doc.body.style.setProperty('zoom', String(scale));
       // Read back what the engine made of it, for diagnostics
       try {
-        const used = parseFloat(window.getComputedStyle(el).zoom);
+        const used = parseFloat(window.getComputedStyle(doc.body).zoom);
         this.uiScaleEffective = Number.isFinite(used) ? Math.abs(used - scale) < 0.01 : null;
       } catch (e) {
         this.uiScaleEffective = null;
       }
     }
+    this.updateFloatingButtons();
     this.updateScalePanel();
   }
 
   removeUiScale() {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
-    // Clear both possible targets, in case the target differed before
-    for (const target of [doc.body, doc.querySelector('.app-container')]) {
-      if (!target) continue;
-      target.style.removeProperty('zoom');
-      target.style.removeProperty('width');
-      target.style.removeProperty('height');
+    doc.body.style.removeProperty('zoom');
+    // Also clear the app-container zoom and box compensation an
+    // earlier version may have left behind
+    const container = doc.querySelector('.app-container');
+    if (container) {
+      container.style.removeProperty('zoom');
+      container.style.removeProperty('width');
+      container.style.removeProperty('height');
     }
   }
 
@@ -749,13 +737,6 @@ class DuoOptimizePlugin extends Plugin {
     this.updateScalePanel();
   }
 
-  // Wide notes with the original side margins kept (per device)
-  async toggleFullWidthNotes() {
-    this.settings.fullWidthNotes = !this.settings.fullWidthNotes;
-    await this.saveSettings();
-    this.refreshStyle();
-    this.updateScalePanel();
-  }
 
   async setUiScale(value) {
     this.settings.uiScale = clampUiScale(value);
@@ -839,15 +820,6 @@ class DuoOptimizePlugin extends Plugin {
       this.setFontScale(Number(font.input.value) / 100);
     });
 
-    const widthBtn = doc.createElement('button');
-    widthBtn.style.fontSize = '11px';
-    widthBtn.style.width = '100%';
-    widthBtn.style.marginBottom = '8px';
-    widthBtn.addEventListener('click', async () => {
-      await this.toggleFullWidthNotes();
-    });
-    panel.appendChild(widthBtn);
-
     const foot = doc.createElement('div');
     foot.style.display = 'flex';
     foot.style.justifyContent = 'space-between';
@@ -873,7 +845,6 @@ class DuoOptimizePlugin extends Plugin {
       uiValue: ui.value,
       fontInput: font.input,
       fontValue: font.value,
-      widthBtn,
       eff,
     };
     this.updateScalePanel();
@@ -889,9 +860,9 @@ class DuoOptimizePlugin extends Plugin {
     p.uiValue.textContent = `${uiPct}%`;
     p.fontInput.value = String(fontPct);
     p.fontValue.textContent = `${fontPct}%`;
-    if (p.widthBtn) {
-      p.widthBtn.textContent = `Keep margins: ${this.settings.fullWidthNotes ? 'On' : 'Off'}`;
-    }
+    // The panel lives under the zoomed body: counter the UI scale so
+    // it always stays at stock size
+    p.el.style.zoom = counterZoomFactor(this.settings.uiScale);
     // Any operation on the panel counts as activity: restart the
     // auto-close countdown while the panel is open
     if (p.el.style.display !== 'none') this.armScalePanelTimer();
@@ -1102,6 +1073,9 @@ class DuoOptimizePlugin extends Plugin {
       if (!el) continue;
       el.style.top = topCss;
       el.style.display = show ? 'flex' : 'none';
+      // The buttons live under the zoomed body: counter the UI scale
+      // so they always stay at stock size
+      el.style.zoom = counterZoomFactor(this.settings.uiScale);
       if (this.buttonScrollHidden) {
         el.style.opacity = '0';
         el.style.pointerEvents = 'none';
@@ -1447,20 +1421,6 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Keep margins for wide notes')
-      .setDesc(
-        'Lets notes use the full width of the screen in the editor and reading view on this device only, while keeping the original side margins. Like turning the core "Readable line length" editor setting off, but per device and with margins. The "Toggle keep margins" command and the button in the scale panel do the same.'
-      )
-      .addToggle((toggle) =>
-        toggle.setValue(this.plugin.settings.fullWidthNotes).onChange(async (value) => {
-          this.plugin.settings.fullWidthNotes = value;
-          await this.plugin.saveSettings();
-          this.plugin.refreshStyle();
-          this.plugin.updateScalePanel();
-        })
-      );
-
-    new Setting(containerEl)
       .setName('Show the display scale button')
       .setDesc(
         'Shows a small button in the top-left corner in the tablet layout (under the sidebar button while the tab bar is hidden). Tapping it opens a small panel with the two sliders above; the panel closes itself after 10 seconds without an operation. The "Adjust display scale" command does the same, and "Reset display scale" returns both sliders to 100% from the command palette.'
@@ -1495,7 +1455,7 @@ module.exports.tabToggleRightOffset = tabToggleRightOffset;
 module.exports.clampUiScale = clampUiScale;
 module.exports.clampFontScale = clampFontScale;
 module.exports.effectiveFontPercent = effectiveFontPercent;
-module.exports.scaleCompensationPercent = scaleCompensationPercent;
+module.exports.counterZoomFactor = counterZoomFactor;
 module.exports.buildCustomCss = buildCustomCss;
 module.exports.UI_SCALE_MIN = UI_SCALE_MIN;
 module.exports.UI_SCALE_MAX = UI_SCALE_MAX;

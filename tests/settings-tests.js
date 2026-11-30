@@ -11,7 +11,7 @@ const {
   clampUiScale,
   clampFontScale,
   effectiveFontPercent,
-  scaleCompensationPercent,
+  counterZoomFactor,
   buildCustomCss,
   DEFAULT_SETTINGS,
 } = require('../main.js');
@@ -186,17 +186,12 @@ test('スケール救済のリセットマーカーは既定で空', () => {
   assert.strictEqual(DEFAULT_SETTINGS.scaleResetFor, '');
 });
 
-test('カスタムCSS: 何もなければ空文字', () => {
-  assert.strictEqual(
-    buildCustomCss({ hideTabBar: false, fontBases: {}, fontScale: 1, fullWidthNotes: false }),
-    ''
-  );
-});
-
 test('カスタムCSS: タブバー非表示のルール', () => {
-  const css = buildCustomCss({ hideTabBar: true, fontBases: {}, fontScale: 1, fullWidthNotes: false });
+  const css = buildCustomCss({ hideTabBar: true, fontBases: {}, fontScale: 1 });
   assert.ok(css.includes('.workspace-tab-header-container'));
   assert.ok(css.includes('display: none !important'));
+  const off = buildCustomCss({ hideTabBar: false, fontBases: {}, fontScale: 1 });
+  assert.ok(!off.includes('.workspace-tab-header-container'));
 });
 
 test('カスタムCSS: フォントスケールは実測ベースを倍率で書き直す', () => {
@@ -204,7 +199,6 @@ test('カスタムCSS: フォントスケールは実測ベースを倍率で書
     hideTabBar: false,
     fontBases: { '--font-ui-medium': 15, '--font-text-size': 16 },
     fontScale: 1.2,
-    fullWidthNotes: false,
   });
   assert.ok(css.includes('--font-ui-medium: 18px !important;'));
   assert.ok(css.includes('--font-text-size: 19.2px !important;'));
@@ -213,23 +207,21 @@ test('カスタムCSS: フォントスケールは実測ベースを倍率で書
     hideTabBar: false,
     fontBases: { '--font-ui-medium': 15 },
     fontScale: 1,
-    fullWidthNotes: false,
   });
-  assert.strictEqual(none, '');
+  assert.ok(!none.includes('--font-ui-medium'));
   // ベースが無い変数は出さない
   const partial = buildCustomCss({
     hideTabBar: false,
     fontBases: { '--font-ui-medium': 15 },
     fontScale: 0.9,
-    fullWidthNotes: false,
   });
   assert.ok(partial.includes('--font-ui-medium: 13.5px !important;'));
   assert.ok(!partial.includes('--font-text-size'));
 });
 
-test('カスタムCSS: ノート幅拡張は行幅とサイザーの上限を外し、マージンは元のまま', () => {
-  const css = buildCustomCss({ hideTabBar: false, fontBases: {}, fontScale: 1, fullWidthNotes: true });
-  assert.ok(css.includes('--file-line-width: 100%'));
+test('カスタムCSS: ノート幅拡張（マージン維持）は常時入り、モバイル限定', () => {
+  const css = buildCustomCss({ hideTabBar: false, fontBases: {}, fontScale: 1 });
+  assert.ok(css.includes('body.is-mobile .app-container { --file-line-width: 100%; }'));
   assert.ok(css.includes('.markdown-preview-sizer'));
   assert.ok(css.includes('.cm-sizer'));
   assert.ok(css.includes('max-width: none !important'));
@@ -237,15 +229,11 @@ test('カスタムCSS: ノート幅拡張は行幅とサイザーの上限を外
   assert.ok(!css.includes('--file-margins'));
 });
 
-test('ズーム補正率はスケールの逆数（%）', () => {
-  assert.strictEqual(scaleCompensationPercent(1), 100);
-  assert.strictEqual(scaleCompensationPercent(0.5), 166.67); // 下限 0.6 にクランプされる
-  assert.strictEqual(scaleCompensationPercent(0.8), 125);
-  assert.strictEqual(scaleCompensationPercent(2), 90.91); // クランプ後の 1.1 で計算
-});
-
-test('ノート全幅は既定でオフ', () => {
-  assert.strictEqual(DEFAULT_SETTINGS.fullWidthNotes, false);
+test('カウンターズームはスケールの逆数、等倍では空', () => {
+  assert.strictEqual(counterZoomFactor(1), '');
+  assert.strictEqual(counterZoomFactor(0.8), '1.25');
+  assert.strictEqual(counterZoomFactor(0.5), '1.667'); // 下限 0.6 にクランプされる
+  assert.strictEqual(counterZoomFactor(2), '0.909'); // 上限 1.1 にクランプされる
 });
 
 console.log(`\n${passed} tests passed`);
