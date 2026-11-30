@@ -40,6 +40,15 @@
  *    precious on a foldable. If you turn the core setting back on
  *    mid-session, it stays on for that session.
  *
+ * 5. Display scale
+ *    A floating button opens a small panel with two sliders. The UI
+ *    scale applies CSS zoom to the whole interface, so elements and
+ *    text grow or shrink together and the layout reflows (unlike the
+ *    core font size setting, which only changes text). The font scale
+ *    then trims text only, on top of the UI scale, by multiplying the
+ *    core font size variables: at UI 80% and font 100%, the text ends
+ *    up at 80% too, and the font slider adjusts it from there.
+ *
  * Settings are stored per device (localStorage) and never synced, so
  * each device keeps its own values and your PC is never affected.
  * On first run, values from the old data.json (synced) are migrated.
@@ -88,6 +97,12 @@ const DEFAULT_SETTINGS = {
   showSidebarButtons: true,
   // Turn the core tab title bar setting off at startup
   autoOffTabTitleBar: true,
+  // Display scale: CSS zoom factor for the whole interface (1 = stock)
+  uiScale: 1,
+  // Font scale: text-only trim relative to the UI scale (1 = follows the UI scale)
+  fontScale: 1,
+  // Show the floating button that opens the display scale panel
+  showScaleButton: true,
 };
 
 // --- Gesture state machine (DOM-free; verified by tests/run.js) ---
@@ -191,13 +206,14 @@ function scrollButtonAction(lastTop, top, topThreshold = 4, delta = 2) {
 // Which floating buttons to show.
 // The replacement sidebar buttons only appear while the tab bar is
 // hidden (while it is shown, the built-in buttons are available).
-function floatingButtonsVisibility({ isTablet, tabBarHidden, showToggle, showSidebar }) {
+function floatingButtonsVisibility({ isTablet, tabBarHidden, showToggle, showSidebar, showScale }) {
   const base = Boolean(isTablet);
   const sidebar = base && Boolean(tabBarHidden) && Boolean(showSidebar);
   return {
     toggle: base && Boolean(showToggle),
     left: sidebar,
     right: sidebar,
+    scale: base && Boolean(showScale),
   };
 }
 
@@ -213,6 +229,42 @@ function floatingTopOffset({ tabBarHidden, titleBarOff }) {
 // Shifts inward when it sits next to the right sidebar button.
 function tabToggleRightOffset({ tabBarHidden, sidebarButtons }) {
   return tabBarHidden && sidebarButtons ? 44 : 6;
+}
+
+// --- Display scale helpers (pure functions; verified by tests/settings-tests.js) ---
+const UI_SCALE_MIN = 0.6;
+const UI_SCALE_MAX = 1.3;
+const FONT_SCALE_MIN = 0.8;
+const FONT_SCALE_MAX = 1.2;
+
+// Core font size variables the font scale multiplies
+const FONT_VARIABLES = [
+  '--font-ui-smaller',
+  '--font-ui-small',
+  '--font-ui-medium',
+  '--font-ui-large',
+  '--font-ui-larger',
+  '--font-text-size',
+];
+
+function clampScale(value, min, max) {
+  const n = typeof value === 'number' && Number.isFinite(value) ? value : 1;
+  return Math.round(Math.min(max, Math.max(min, n)) * 100) / 100;
+}
+
+function clampUiScale(value) {
+  return clampScale(value, UI_SCALE_MIN, UI_SCALE_MAX);
+}
+
+function clampFontScale(value) {
+  return clampScale(value, FONT_SCALE_MIN, FONT_SCALE_MAX);
+}
+
+// The font size the reader actually sees: the UI scale grows or shrinks
+// the text along with everything else, and the font scale trims text
+// only, on top of that.
+function effectiveFontPercent(uiScale, fontScale) {
+  return Math.round(clampUiScale(uiScale) * clampFontScale(fontScale) * 100);
 }
 
 // --- Layout guard (DOM wiring) ---
@@ -321,6 +373,9 @@ class DuoOptimizePlugin extends Plugin {
     this.pointerGate = new GestureGate();
     this.handlers = null;
     this.floatingButtons = null;
+    this.scalePanel = null;
+    this.fontBaseValues = null;
+    this.uiScaleEffective = null;
     this.buttonObserver = null;
     this.buttonScrollHidden = false;
     this.scrollerPositions = new WeakMap();
@@ -330,6 +385,8 @@ class DuoOptimizePlugin extends Plugin {
     this.applyLayoutGuardState();
     this.applyTabBarStyle();
     this.applyAutoOffTitleBar();
+    this.applyUiScale();
+    this.applyFontScale();
     this.setupFloatingButtons();
 
     this.addCommand({
@@ -366,6 +423,14 @@ class DuoOptimizePlugin extends Plugin {
       },
     });
 
+    this.addCommand({
+      id: 'adjust-display-scale',
+      name: 'Adjust display scale',
+      callback: () => {
+        this.toggleScalePanel();
+      },
+    });
+
     this.addSettingTab(new DuoOptimizeSettingTab(this.app, this));
   }
 
@@ -373,6 +438,9 @@ class DuoOptimizePlugin extends Plugin {
     this.detachShield();
     if (this.layoutGuard) this.layoutGuard.detach();
     this.removeTabBarStyle();
+    this.removeUiScale();
+    this.removeFontScale();
+    this.teardownScalePanel();
     this.teardownFloatingButtons();
   }
 
@@ -485,6 +553,236 @@ class DuoOptimizePlugin extends Plugin {
     }
   }
 
+  // --- Display scale (UI zoom + font trim) ---
+
+  // UI scale: CSS zoom on the body scales the whole layout, text
+  // included, and reflows instead of just magnifying a bitmap.
+  applyUiScale() {
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const scale = clampUiScale(this.settings.uiScale);
+    this.settings.uiScale = scale;
+    if (scale === 1) {
+      doc.body.style.removeProperty('zoom');
+      this.uiScaleEffective = null;
+    } else {
+      doc.body.style.setProperty('zoom', String(scale));
+      // Read back what the engine made of it, for diagnostics
+      try {
+        const used = parseFloat(window.getComputedStyle(doc.body).zoom);
+        this.uiScaleEffective = Number.isFinite(used) ? Math.abs(used - scale) < 0.01 : null;
+      } catch (e) {
+        this.uiScaleEffective = null;
+      }
+    }
+    this.updateScalePanel();
+  }
+
+  removeUiScale() {
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    doc.body.style.removeProperty('zoom');
+  }
+
+  // Font scale: a text-only trim on top of the UI scale, applied by
+  // multiplying the core font size variables. Base values are captured
+  // once, before our first override, so repeated changes never compound.
+  captureFontBases() {
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const cs = window.getComputedStyle(doc.body);
+    const bases = {};
+    for (const name of FONT_VARIABLES) {
+      const px = parseFloat(cs.getPropertyValue(name));
+      if (Number.isFinite(px) && px > 0) bases[name] = px;
+    }
+    return bases;
+  }
+
+  applyFontScale() {
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const scale = clampFontScale(this.settings.fontScale);
+    this.settings.fontScale = scale;
+    if (!this.fontBaseValues) {
+      try {
+        this.fontBaseValues = this.captureFontBases();
+      } catch (e) {
+        this.fontBaseValues = {};
+      }
+    }
+    const bases = this.fontBaseValues || {};
+    for (const name of FONT_VARIABLES) {
+      if (scale === 1 || !(name in bases)) {
+        doc.body.style.removeProperty(name);
+      } else {
+        doc.body.style.setProperty(name, `${Math.round(bases[name] * scale * 10) / 10}px`);
+      }
+    }
+    this.updateScalePanel();
+  }
+
+  removeFontScale() {
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    for (const name of FONT_VARIABLES) doc.body.style.removeProperty(name);
+  }
+
+  async setUiScale(value) {
+    this.settings.uiScale = clampUiScale(value);
+    await this.saveSettings();
+    this.applyUiScale();
+  }
+
+  async setFontScale(value) {
+    this.settings.fontScale = clampFontScale(value);
+    await this.saveSettings();
+    this.applyFontScale();
+  }
+
+  // --- Display scale panel (opened from the floating button) ---
+
+  buildScalePanel() {
+    if (this.scalePanel) return this.scalePanel;
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const panel = doc.createElement('div');
+    panel.className = 'duo-optimize-scale-panel';
+    panel.style.position = 'fixed';
+    panel.style.zIndex = '51';
+    panel.style.display = 'none';
+    panel.style.background = 'var(--background-secondary)';
+    panel.style.border = '1px solid var(--background-modifier-border)';
+    panel.style.borderRadius = '12px';
+    panel.style.padding = '10px 12px';
+    panel.style.width = '216px';
+    panel.style.boxShadow = '0 4px 16px rgba(0, 0, 0, 0.25)';
+    panel.style.color = 'var(--text-normal)';
+
+    const makeRow = (labelText) => {
+      const row = doc.createElement('div');
+      row.style.marginBottom = '8px';
+      const label = doc.createElement('div');
+      label.textContent = labelText;
+      label.style.fontSize = '11px';
+      label.style.color = 'var(--text-muted)';
+      label.style.marginBottom = '2px';
+      row.appendChild(label);
+      const control = doc.createElement('div');
+      control.style.display = 'flex';
+      control.style.alignItems = 'center';
+      control.style.gap = '8px';
+      const input = doc.createElement('input');
+      input.type = 'range';
+      input.style.flex = '1';
+      input.style.minWidth = '0';
+      const value = doc.createElement('span');
+      value.style.fontSize = '12px';
+      value.style.minWidth = '38px';
+      value.style.textAlign = 'right';
+      control.appendChild(input);
+      control.appendChild(value);
+      row.appendChild(control);
+      panel.appendChild(row);
+      return { input, value };
+    };
+
+    const ui = makeRow('UI scale (elements + text)');
+    ui.input.min = String(Math.round(UI_SCALE_MIN * 100));
+    ui.input.max = String(Math.round(UI_SCALE_MAX * 100));
+    ui.input.step = '1';
+    ui.input.addEventListener('input', () => {
+      this.setUiScale(Number(ui.input.value) / 100);
+    });
+
+    const font = makeRow('Font scale (text only, relative)');
+    font.input.min = String(Math.round(FONT_SCALE_MIN * 100));
+    font.input.max = String(Math.round(FONT_SCALE_MAX * 100));
+    font.input.step = '1';
+    font.input.addEventListener('input', () => {
+      this.setFontScale(Number(font.input.value) / 100);
+    });
+
+    const foot = doc.createElement('div');
+    foot.style.display = 'flex';
+    foot.style.justifyContent = 'space-between';
+    foot.style.alignItems = 'center';
+    const eff = doc.createElement('span');
+    eff.style.fontSize = '11px';
+    eff.style.color = 'var(--text-muted)';
+    const reset = doc.createElement('button');
+    reset.textContent = 'Reset';
+    reset.style.fontSize = '11px';
+    reset.addEventListener('click', async () => {
+      await this.setUiScale(1);
+      await this.setFontScale(1);
+    });
+    foot.appendChild(eff);
+    foot.appendChild(reset);
+    panel.appendChild(foot);
+
+    doc.body.appendChild(panel);
+    this.scalePanel = {
+      el: panel,
+      uiInput: ui.input,
+      uiValue: ui.value,
+      fontInput: font.input,
+      fontValue: font.value,
+      eff,
+    };
+    this.updateScalePanel();
+    return this.scalePanel;
+  }
+
+  updateScalePanel() {
+    const p = this.scalePanel;
+    if (!p) return;
+    const uiPct = Math.round(clampUiScale(this.settings.uiScale) * 100);
+    const fontPct = Math.round(clampFontScale(this.settings.fontScale) * 100);
+    p.uiInput.value = String(uiPct);
+    p.uiValue.textContent = `${uiPct}%`;
+    p.fontInput.value = String(fontPct);
+    p.fontValue.textContent = `${fontPct}%`;
+    p.eff.textContent = `Text ends up at ${effectiveFontPercent(this.settings.uiScale, this.settings.fontScale)}%`;
+  }
+
+  toggleScalePanel() {
+    const p = this.buildScalePanel();
+    const show = p.el.style.display === 'none';
+    p.el.style.display = show ? 'block' : 'none';
+    if (show) this.positionScalePanel();
+  }
+
+  closeScalePanel() {
+    if (this.scalePanel) this.scalePanel.el.style.display = 'none';
+  }
+
+  teardownScalePanel() {
+    if (this.scalePanel) {
+      this.scalePanel.el.remove();
+      this.scalePanel = null;
+    }
+  }
+
+  positionScalePanel() {
+    const p = this.scalePanel;
+    if (!p) return;
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const isTablet = doc.body.classList.contains('is-tablet');
+    if (!isTablet) {
+      p.el.style.top = 'calc(env(safe-area-inset-top, 0px) + 56px)';
+      p.el.style.right = '6px';
+      return;
+    }
+    const tabBarHidden = this.settings.hideTabBarOnTablet;
+    const titleBarOff = this.readTitleBarConfig() === false;
+    // Below the two stacked buttons in the top-right column
+    const top = floatingTopOffset({ tabBarHidden, titleBarOff }) + 84;
+    const vis = floatingButtonsVisibility({
+      isTablet,
+      tabBarHidden,
+      showToggle: this.settings.showTabToggleButton,
+      showSidebar: this.settings.showSidebarButtons,
+      showScale: this.settings.showScaleButton,
+    });
+    p.el.style.top = `calc(env(safe-area-inset-top, 0px) + ${top}px)`;
+    p.el.style.right = `${tabToggleRightOffset({ tabBarHidden, sidebarButtons: vis.right })}px`;
+  }
+
   makeFloatingButton(className, icon, fallbackText, label, onClick) {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
     const el = doc.createElement('button');
@@ -522,7 +820,12 @@ class DuoOptimizePlugin extends Plugin {
   setupFloatingButtons() {
     this.teardownFloatingButtons();
     if (!Platform.isMobile) return;
-    if (!this.settings.showTabToggleButton && !this.settings.showSidebarButtons) return;
+    if (
+      !this.settings.showTabToggleButton &&
+      !this.settings.showSidebarButtons &&
+      !this.settings.showScaleButton
+    )
+      return;
     const toggle = this.makeFloatingButton(
       'duo-optimize-tab-toggle',
       'panel-top',
@@ -550,9 +853,18 @@ class DuoOptimizePlugin extends Plugin {
         this.toggleSidebar('right');
       }
     );
+    const scale = this.makeFloatingButton(
+      'duo-optimize-scale-toggle',
+      'scaling',
+      'Size',
+      'Adjust display scale',
+      () => {
+        this.toggleScalePanel();
+      }
+    );
     left.style.left = '6px';
     right.style.right = '6px';
-    this.floatingButtons = { toggle, left, right };
+    this.floatingButtons = { toggle, left, right, scale };
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
     // Watch scrolling to fade the buttons in and out
     this.scrollHandler = (e) => this.handleScrollForButton(e);
@@ -592,6 +904,7 @@ class DuoOptimizePlugin extends Plugin {
       tabBarHidden,
       showToggle: this.settings.showTabToggleButton,
       showSidebar: this.settings.showSidebarButtons,
+      showScale: this.settings.showScaleButton,
     });
     const titleBarOff = this.readTitleBarConfig() === false;
     const top = floatingTopOffset({ tabBarHidden, titleBarOff });
@@ -600,6 +913,7 @@ class DuoOptimizePlugin extends Plugin {
       [b.toggle, vis.toggle],
       [b.left, vis.left],
       [b.right, vis.right],
+      [b.scale, vis.scale],
     ];
     for (const [el, show] of entries) {
       if (!el) continue;
@@ -615,13 +929,24 @@ class DuoOptimizePlugin extends Plugin {
     }
     // Make the toggle button fully opaque while the tab bar is hidden,
     // and shift it inward when it sits next to the right sidebar button
+    const rightOffset = tabToggleRightOffset({ tabBarHidden, sidebarButtons: vis.right });
     if (b.toggle) {
       if (vis.toggle && !this.buttonScrollHidden && tabBarHidden) {
         b.toggle.style.opacity = '1';
       }
       b.toggle.style.left = 'auto';
       b.toggle.style.transform = '';
-      b.toggle.style.right = `${tabToggleRightOffset({ tabBarHidden, sidebarButtons: vis.right })}px`;
+      b.toggle.style.right = `${rightOffset}px`;
+    }
+    // The scale button stacks under the toggle button, in the same column
+    if (b.scale) {
+      b.scale.style.top = `calc(env(safe-area-inset-top, 0px) + ${top + 38}px)`;
+      b.scale.style.left = 'auto';
+      b.scale.style.transform = '';
+      b.scale.style.right = `${rightOffset}px`;
+    }
+    if (this.scalePanel && this.scalePanel.el.style.display !== 'none') {
+      this.positionScalePanel();
     }
   }
 
@@ -904,8 +1229,52 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
         })
       );
 
+    containerEl.createEl('h3', { text: 'Display scale' });
     containerEl.createEl('p', {
-      text: `Diagnostics: ${this.plugin.swallowedCount} move events swallowed, ${this.plugin.layoutRepairCount} layout repairs, last check: "${this.plugin.lastLayoutCheck}". Reopen the settings to refresh.`,
+      text: 'The UI scale zooms the whole interface: buttons, sidebars and text grow or shrink together and the layout reflows. The font scale then trims text only, relative to the UI scale, so at UI 80% and font 100% the text ends up at 80% as well. While the font scale is not at 100%, it overrides the core font size variables for UI and note text.',
+    });
+
+    new Setting(containerEl)
+      .setName('UI scale (%)')
+      .setDesc('60-130%. 100% is the stock size.')
+      .addSlider((slider) =>
+        slider
+          .setLimits(60, 130, 1)
+          .setValue(Math.round(this.plugin.settings.uiScale * 100))
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            await this.plugin.setUiScale(value / 100);
+          })
+      );
+
+    new Setting(containerEl)
+      .setName('Font scale (%, relative to the UI scale)')
+      .setDesc('80-120%. 100% means the text simply follows the UI scale.')
+      .addSlider((slider) =>
+        slider
+          .setLimits(80, 120, 1)
+          .setValue(Math.round(this.plugin.settings.fontScale * 100))
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            await this.plugin.setFontScale(value / 100);
+          })
+      );
+
+    new Setting(containerEl)
+      .setName('Show the display scale button')
+      .setDesc(
+        'Shows a small button under the tab bar toggle button in the tablet layout. Tapping it opens a small panel with the two sliders above. The "Adjust display scale" command does the same.'
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.showScaleButton).onChange(async (value) => {
+          this.plugin.settings.showScaleButton = value;
+          await this.plugin.saveSettings();
+          this.plugin.setupFloatingButtons();
+        })
+      );
+
+    containerEl.createEl('p', {
+      text: `Diagnostics: ${this.plugin.swallowedCount} move events swallowed, ${this.plugin.layoutRepairCount} layout repairs, last check: "${this.plugin.lastLayoutCheck}". UI scale: ${Math.round(this.plugin.settings.uiScale * 100)}% (applied: ${this.plugin.uiScaleEffective === null ? 'unknown' : this.plugin.uiScaleEffective ? 'yes' : 'no'}), font scale: ${Math.round(this.plugin.settings.fontScale * 100)}%. Reopen the settings to refresh.`,
     });
   }
 }
@@ -923,3 +1292,11 @@ module.exports.scrollButtonAction = scrollButtonAction;
 module.exports.floatingButtonsVisibility = floatingButtonsVisibility;
 module.exports.floatingTopOffset = floatingTopOffset;
 module.exports.tabToggleRightOffset = tabToggleRightOffset;
+module.exports.clampUiScale = clampUiScale;
+module.exports.clampFontScale = clampFontScale;
+module.exports.effectiveFontPercent = effectiveFontPercent;
+module.exports.UI_SCALE_MIN = UI_SCALE_MIN;
+module.exports.UI_SCALE_MAX = UI_SCALE_MAX;
+module.exports.FONT_SCALE_MIN = FONT_SCALE_MIN;
+module.exports.FONT_SCALE_MAX = FONT_SCALE_MAX;
+module.exports.FONT_VARIABLES = FONT_VARIABLES;
