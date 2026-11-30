@@ -239,7 +239,7 @@ test('カスタムCSS: ノート幅拡張は行幅とサイザーの上限を外
 
 test('ズーム補正率はスケールの逆数（%）', () => {
   assert.strictEqual(scaleCompensationPercent(1), 100);
-  assert.strictEqual(scaleCompensationPercent(0.5), 200);
+  assert.strictEqual(scaleCompensationPercent(0.5), 166.67); // 下限 0.6 にクランプされる
   assert.strictEqual(scaleCompensationPercent(0.8), 125);
   assert.strictEqual(scaleCompensationPercent(2), 90.91); // クランプ後の 1.1 で計算
 });
