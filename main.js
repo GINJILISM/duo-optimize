@@ -50,9 +50,19 @@
  *    reachable, and a "Reset display scale" command offers a way back
  *    from the command palette. The range focuses on shrinking
  *    (60-110%). The font scale then trims text only, on top of the UI
- *    scale, by multiplying the core font size variables: at UI 80%
- *    and font 100%, the text ends up at 80% too, and the font slider
- *    adjusts it from there.
+ *    scale: the core font size variables are measured in real pixels
+ *    with a probe element and rewritten, multiplied, in a style
+ *    element with !important, so the core cannot override them back.
+ *    At UI 80% and font 100%, the text ends up at 80% too, and the
+ *    font slider adjusts it from there.
+ *
+ * 6. Full-width notes
+ *    An option to drop the left and right margins of notes (editor
+ *    and reading view) on this device only, like turning the core
+ *    "Readable line length" setting off, but per device: the file
+ *    line width variable is opened up and the content sizers are
+ *    uncapped. Handy on a wide unfolded screen, combined with a
+ *    smaller UI scale.
  *
  * Settings are stored per device (localStorage) and never synced, so
  * each device keeps its own values and your PC is never affected.
@@ -110,6 +120,8 @@ const DEFAULT_SETTINGS = {
   showScaleButton: true,
   // One-time scale reset marker (see loadSettings); '' = not done yet
   scaleResetFor: '',
+  // Drop the left/right margins of notes on this device
+  fullWidthNotes: false,
 };
 
 // --- Gesture state machine (DOM-free; verified by tests/run.js) ---
@@ -277,6 +289,38 @@ function effectiveFontPercent(uiScale, fontScale) {
   return Math.round(clampUiScale(uiScale) * clampFontScale(fontScale) * 100);
 }
 
+// Compose the plugin's single style element: tab bar hiding, the font
+// scale (measured base sizes, multiplied, with !important so the core
+// cannot override them back), and full-width notes. An empty string
+// means the style element should not exist at all.
+function buildCustomCss({ hideTabBar, fontBases, fontScale, fullWidthNotes }) {
+  const parts = [];
+  if (hideTabBar) {
+    parts.push(
+      'body.is-tablet .workspace-tab-header-container { display: none !important; }'
+    );
+  }
+  const scale = clampFontScale(fontScale);
+  if (scale !== 1 && fontBases) {
+    const decls = [];
+    for (const name of FONT_VARIABLES) {
+      const base = fontBases[name];
+      if (typeof base === 'number' && Number.isFinite(base) && base > 0) {
+        decls.push(`${name}: ${Math.round(base * scale * 10) / 10}px !important;`);
+      }
+    }
+    if (decls.length) parts.push(`.app-container { ${decls.join(' ')} }`);
+  }
+  if (fullWidthNotes) {
+    parts.push('.app-container { --file-line-width: 100%; --file-margins: 0px; }');
+    parts.push(
+      'body .markdown-preview-view .markdown-preview-sizer { max-width: none !important; }'
+    );
+    parts.push('body .markdown-source-view .cm-sizer { max-width: none !important; }');
+  }
+  return parts.join('\n');
+}
+
 // --- Layout guard (DOM wiring) ---
 class LayoutGuard {
   constructor(plugin) {
@@ -384,6 +428,7 @@ class DuoOptimizePlugin extends Plugin {
     this.handlers = null;
     this.floatingButtons = null;
     this.scalePanel = null;
+    this.scalePanelTimer = null;
     this.fontBaseValues = null;
     this.uiScaleEffective = null;
     this.buttonObserver = null;
@@ -449,6 +494,17 @@ class DuoOptimizePlugin extends Plugin {
       },
     });
 
+    this.addCommand({
+      id: 'toggle-full-width-notes',
+      name: 'Toggle full-width notes',
+      callback: async () => {
+        await this.toggleFullWidthNotes();
+        new Notice(
+          `Duo Optimize: Full-width notes ${this.settings.fullWidthNotes ? 'on' : 'off'}`
+        );
+      },
+    });
+
     this.addSettingTab(new DuoOptimizeSettingTab(this.app, this));
   }
 
@@ -457,7 +513,6 @@ class DuoOptimizePlugin extends Plugin {
     if (this.layoutGuard) this.layoutGuard.detach();
     this.removeTabBarStyle();
     this.removeUiScale();
-    this.removeFontScale();
     this.teardownScalePanel();
     this.teardownFloatingButtons();
   }
@@ -523,22 +578,32 @@ class DuoOptimizePlugin extends Plugin {
     else this.layoutGuard.detach();
   }
 
-  // Add or remove the style that hides the tab bar in the tablet layout
+  // One style element carries every CSS-level feature (tab bar,
+  // font scale, full-width notes), composed by buildCustomCss().
   applyTabBarStyle() {
+    this.refreshStyle();
+    this.updateFloatingButtons();
+  }
+
+  refreshStyle() {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
     let el = doc.getElementById('duo-optimize-style');
-    if (this.settings.hideTabBarOnTablet) {
+    const css = buildCustomCss({
+      hideTabBar: this.settings.hideTabBarOnTablet,
+      fontBases: this.fontBaseValues || {},
+      fontScale: this.settings.fontScale,
+      fullWidthNotes: this.settings.fullWidthNotes,
+    });
+    if (css) {
       if (!el) {
         el = doc.createElement('style');
         el.id = 'duo-optimize-style';
         doc.head.appendChild(el);
       }
-      el.textContent =
-        'body.is-tablet .workspace-tab-header-container { display: none !important; }';
+      el.textContent = css;
     } else if (el) {
       el.remove();
     }
-    this.updateFloatingButtons();
   }
 
   removeTabBarStyle() {
@@ -623,48 +688,52 @@ class DuoOptimizePlugin extends Plugin {
     if (container) container.style.removeProperty('zoom');
   }
 
-  // Font scale: a text-only trim on top of the UI scale, applied by
-  // multiplying the core font size variables. Base values are captured
-  // once, before our first override, so repeated changes never compound.
-  captureFontBases() {
-    const cs = window.getComputedStyle(this.scaleTarget());
+  // Font scale: a text-only trim on top of the UI scale. The core
+  // font size variables are measured once in real pixels (see
+  // measureFontBases), then rewritten multiplied in the style
+  // element with !important, so the core cannot override them back.
+  measureFontBases() {
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const target = this.scaleTarget();
+    const cs = window.getComputedStyle(target);
+    const probe = doc.createElement('div');
+    probe.style.position = 'absolute';
+    probe.style.visibility = 'hidden';
+    probe.style.pointerEvents = 'none';
+    target.appendChild(probe);
     const bases = {};
     for (const name of FONT_VARIABLES) {
-      const px = parseFloat(cs.getPropertyValue(name));
+      // Skip variables the core does not define at all; a probe would
+      // otherwise just inherit some unrelated size
+      if (!cs.getPropertyValue(name)) continue;
+      probe.style.fontSize = `var(${name})`;
+      const px = parseFloat(window.getComputedStyle(probe).fontSize);
       if (Number.isFinite(px) && px > 0) bases[name] = px;
     }
+    probe.remove();
     return bases;
   }
 
   applyFontScale() {
-    const el = this.scaleTarget();
     const scale = clampFontScale(this.settings.fontScale);
     this.settings.fontScale = scale;
-    if (!this.fontBaseValues) {
+    if (scale !== 1 && !this.fontBaseValues) {
       try {
-        this.fontBaseValues = this.captureFontBases();
+        this.fontBaseValues = this.measureFontBases();
       } catch (e) {
         this.fontBaseValues = {};
       }
     }
-    const bases = this.fontBaseValues || {};
-    for (const name of FONT_VARIABLES) {
-      if (scale === 1 || !(name in bases)) {
-        el.style.removeProperty(name);
-      } else {
-        el.style.setProperty(name, `${Math.round(bases[name] * scale * 10) / 10}px`);
-      }
-    }
+    this.refreshStyle();
     this.updateScalePanel();
   }
 
-  removeFontScale() {
-    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
-    for (const name of FONT_VARIABLES) doc.body.style.removeProperty(name);
-    const container = doc.querySelector('.app-container');
-    if (container) {
-      for (const name of FONT_VARIABLES) container.style.removeProperty(name);
-    }
+  // Full-width notes: drop the side margins of notes on this device
+  async toggleFullWidthNotes() {
+    this.settings.fullWidthNotes = !this.settings.fullWidthNotes;
+    await this.saveSettings();
+    this.refreshStyle();
+    this.updateScalePanel();
   }
 
   async setUiScale(value) {
@@ -749,6 +818,15 @@ class DuoOptimizePlugin extends Plugin {
       this.setFontScale(Number(font.input.value) / 100);
     });
 
+    const widthBtn = doc.createElement('button');
+    widthBtn.style.fontSize = '11px';
+    widthBtn.style.width = '100%';
+    widthBtn.style.marginBottom = '8px';
+    widthBtn.addEventListener('click', async () => {
+      await this.toggleFullWidthNotes();
+    });
+    panel.appendChild(widthBtn);
+
     const foot = doc.createElement('div');
     foot.style.display = 'flex';
     foot.style.justifyContent = 'space-between';
@@ -774,6 +852,7 @@ class DuoOptimizePlugin extends Plugin {
       uiValue: ui.value,
       fontInput: font.input,
       fontValue: font.value,
+      widthBtn,
       eff,
     };
     this.updateScalePanel();
@@ -789,6 +868,12 @@ class DuoOptimizePlugin extends Plugin {
     p.uiValue.textContent = `${uiPct}%`;
     p.fontInput.value = String(fontPct);
     p.fontValue.textContent = `${fontPct}%`;
+    if (p.widthBtn) {
+      p.widthBtn.textContent = `Full-width notes: ${this.settings.fullWidthNotes ? 'On' : 'Off'}`;
+    }
+    // Any operation on the panel counts as activity: restart the
+    // auto-close countdown while the panel is open
+    if (p.el.style.display !== 'none') this.armScalePanelTimer();
     p.eff.textContent = `Text ends up at ${effectiveFontPercent(this.settings.uiScale, this.settings.fontScale)}%`;
   }
 
@@ -796,14 +881,38 @@ class DuoOptimizePlugin extends Plugin {
     const p = this.buildScalePanel();
     const show = p.el.style.display === 'none';
     p.el.style.display = show ? 'block' : 'none';
-    if (show) this.positionScalePanel();
+    if (show) {
+      this.positionScalePanel();
+      this.armScalePanelTimer();
+    } else {
+      this.clearScalePanelTimer();
+    }
+  }
+
+  // The panel closes itself after 10 s without a scale operation;
+  // every operation (slider, reset, full-width toggle) re-arms it.
+  armScalePanelTimer() {
+    this.clearScalePanelTimer();
+    this.scalePanelTimer = setTimeout(() => {
+      this.scalePanelTimer = null;
+      this.closeScalePanel();
+    }, 10000);
+  }
+
+  clearScalePanelTimer() {
+    if (this.scalePanelTimer) {
+      clearTimeout(this.scalePanelTimer);
+      this.scalePanelTimer = null;
+    }
   }
 
   closeScalePanel() {
+    this.clearScalePanelTimer();
     if (this.scalePanel) this.scalePanel.el.style.display = 'none';
   }
 
   teardownScalePanel() {
+    this.clearScalePanelTimer();
     if (this.scalePanel) {
       this.scalePanel.el.remove();
       this.scalePanel = null;
@@ -1317,9 +1426,23 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName('Full-width notes')
+      .setDesc(
+        'Removes the left and right margins in the editor and reading view on this device only, like turning the core "Readable line length" editor setting off, but per device. The "Toggle full-width notes" command and the button in the scale panel do the same.'
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.fullWidthNotes).onChange(async (value) => {
+          this.plugin.settings.fullWidthNotes = value;
+          await this.plugin.saveSettings();
+          this.plugin.refreshStyle();
+          this.plugin.updateScalePanel();
+        })
+      );
+
+    new Setting(containerEl)
       .setName('Show the display scale button')
       .setDesc(
-        'Shows a small button in the top-left corner in the tablet layout (under the sidebar button while the tab bar is hidden). Tapping it opens a small panel with the two sliders above. The "Adjust display scale" command does the same, and "Reset display scale" returns both sliders to 100% from the command palette.'
+        'Shows a small button in the top-left corner in the tablet layout (under the sidebar button while the tab bar is hidden). Tapping it opens a small panel with the two sliders above; the panel closes itself after 10 seconds without an operation. The "Adjust display scale" command does the same, and "Reset display scale" returns both sliders to 100% from the command palette.'
       )
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.showScaleButton).onChange(async (value) => {
@@ -1330,7 +1453,7 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
       );
 
     containerEl.createEl('p', {
-      text: `Diagnostics: ${this.plugin.swallowedCount} move events swallowed, ${this.plugin.layoutRepairCount} layout repairs, last check: "${this.plugin.lastLayoutCheck}". UI scale: ${Math.round(this.plugin.settings.uiScale * 100)}% (applied: ${this.plugin.uiScaleEffective === null ? 'unknown' : this.plugin.uiScaleEffective ? 'yes' : 'no'}), font scale: ${Math.round(this.plugin.settings.fontScale * 100)}%. Reopen the settings to refresh.`,
+      text: `Diagnostics: ${this.plugin.swallowedCount} move events swallowed, ${this.plugin.layoutRepairCount} layout repairs, last check: "${this.plugin.lastLayoutCheck}". UI scale: ${Math.round(this.plugin.settings.uiScale * 100)}% (applied: ${this.plugin.uiScaleEffective === null ? 'unknown' : this.plugin.uiScaleEffective ? 'yes' : 'no'}), font scale: ${Math.round(this.plugin.settings.fontScale * 100)}% (font sizes measured: ${this.plugin.fontBaseValues ? Object.keys(this.plugin.fontBaseValues).length : 0}/6). Reopen the settings to refresh.`,
     });
   }
 }
@@ -1351,6 +1474,7 @@ module.exports.tabToggleRightOffset = tabToggleRightOffset;
 module.exports.clampUiScale = clampUiScale;
 module.exports.clampFontScale = clampFontScale;
 module.exports.effectiveFontPercent = effectiveFontPercent;
+module.exports.buildCustomCss = buildCustomCss;
 module.exports.UI_SCALE_MIN = UI_SCALE_MIN;
 module.exports.UI_SCALE_MAX = UI_SCALE_MAX;
 module.exports.FONT_SCALE_MIN = FONT_SCALE_MIN;

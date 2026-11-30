@@ -11,6 +11,7 @@ const {
   clampUiScale,
   clampFontScale,
   effectiveFontPercent,
+  buildCustomCss,
   DEFAULT_SETTINGS,
 } = require('../main.js');
 
@@ -182,6 +183,59 @@ test('実効フォントサイズは UIスケール × フォントスケール'
 
 test('スケール救済のリセットマーカーは既定で空', () => {
   assert.strictEqual(DEFAULT_SETTINGS.scaleResetFor, '');
+});
+
+test('カスタムCSS: 何もなければ空文字', () => {
+  assert.strictEqual(
+    buildCustomCss({ hideTabBar: false, fontBases: {}, fontScale: 1, fullWidthNotes: false }),
+    ''
+  );
+});
+
+test('カスタムCSS: タブバー非表示のルール', () => {
+  const css = buildCustomCss({ hideTabBar: true, fontBases: {}, fontScale: 1, fullWidthNotes: false });
+  assert.ok(css.includes('.workspace-tab-header-container'));
+  assert.ok(css.includes('display: none !important'));
+});
+
+test('カスタムCSS: フォントスケールは実測ベースを倍率で書き直す', () => {
+  const css = buildCustomCss({
+    hideTabBar: false,
+    fontBases: { '--font-ui-medium': 15, '--font-text-size': 16 },
+    fontScale: 1.2,
+    fullWidthNotes: false,
+  });
+  assert.ok(css.includes('--font-ui-medium: 18px !important;'));
+  assert.ok(css.includes('--font-text-size: 19.2px !important;'));
+  // 等倍ならフォントの上書きは出さない
+  const none = buildCustomCss({
+    hideTabBar: false,
+    fontBases: { '--font-ui-medium': 15 },
+    fontScale: 1,
+    fullWidthNotes: false,
+  });
+  assert.strictEqual(none, '');
+  // ベースが無い変数は出さない
+  const partial = buildCustomCss({
+    hideTabBar: false,
+    fontBases: { '--font-ui-medium': 15 },
+    fontScale: 0.9,
+    fullWidthNotes: false,
+  });
+  assert.ok(partial.includes('--font-ui-medium: 13.5px !important;'));
+  assert.ok(!partial.includes('--font-text-size'));
+});
+
+test('カスタムCSS: ノート全幅は行幅変数とサイザーの上限を外す', () => {
+  const css = buildCustomCss({ hideTabBar: false, fontBases: {}, fontScale: 1, fullWidthNotes: true });
+  assert.ok(css.includes('--file-line-width: 100%'));
+  assert.ok(css.includes('.markdown-preview-sizer'));
+  assert.ok(css.includes('.cm-sizer'));
+  assert.ok(css.includes('max-width: none !important'));
+});
+
+test('ノート全幅は既定でオフ', () => {
+  assert.strictEqual(DEFAULT_SETTINGS.fullWidthNotes, false);
 });
 
 console.log(`\n${passed} tests passed`);
