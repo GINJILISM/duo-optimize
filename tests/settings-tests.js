@@ -11,7 +11,7 @@ const {
   clampUiScale,
   clampFontScale,
   effectiveFontPercent,
-  counterZoomFactor,
+  scaleHeightPercent,
   buildCustomCss,
   DEFAULT_SETTINGS,
 } = require('../main.js');
@@ -229,11 +229,11 @@ test('カスタムCSS: ノート幅拡張（マージン維持）は常時入り
   assert.ok(!css.includes('--file-margins'));
 });
 
-test('カウンターズームはスケールの逆数、等倍では空', () => {
-  assert.strictEqual(counterZoomFactor(1), '');
-  assert.strictEqual(counterZoomFactor(0.8), '1.25');
-  assert.strictEqual(counterZoomFactor(0.5), '1.667'); // 下限 0.6 にクランプされる
-  assert.strictEqual(counterZoomFactor(2), '0.909'); // 上限 1.1 にクランプされる
+test('高さ補正率はスケールの逆数（%）', () => {
+  assert.strictEqual(scaleHeightPercent(1), 100);
+  assert.strictEqual(scaleHeightPercent(0.8), 125);
+  assert.strictEqual(scaleHeightPercent(0.5), 166.67); // 下限 0.6 にクランプされる
+  assert.strictEqual(scaleHeightPercent(2), 90.91); // 上限 1.1 にクランプされる
 });
 
 console.log(`\n${passed} tests passed`);

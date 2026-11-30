@@ -42,21 +42,27 @@
  *
  * 5. Display scale
  *    A floating button in the top-left opens a small panel with two
- *    sliders. The UI scale applies CSS zoom to the body, so the whole
- *    interface — elements and text, menus and modals included — grows
- *    or shrinks together and the layout reflows to fill the screen
- *    (unlike the core font size setting, which only changes text, and
- *    unlike zooming a sub-element, which leaves a gap where the
- *    shrunken box ends). The plugin's own buttons and panel counter
- *    the zoom with the inverse factor, so they always stay at stock
- *    size and reachable, and a "Reset display scale" command offers
- *    a way back from the command palette. The range focuses on
- *    shrinking (60-110%). The font scale then trims text only, on
- *    top of the UI scale: the core font size variables are measured
- *    in real pixels with a probe element and rewritten, multiplied,
- *    in a style element with !important, so the core cannot override
- *    them back. At UI 80% and font 100%, the text ends up at 80%
- *    too, and the font slider adjusts it from there.
+ *    sliders. The UI scale applies CSS zoom to the app container, so
+ *    elements and text grow or shrink together and the layout
+ *    reflows (unlike the core font size setting, which only changes
+ *    text). Zooming the body instead was tried and reverted: the
+ *    core's JS-driven layout measures the window, whose size the
+ *    root zoom changes, and the interface swings wildly while the
+ *    slider moves. Zooming the container keeps window metrics
+ *    untouched and is stable; menus, modals and this plugin's own
+ *    buttons and panel live outside the container, so they stay at
+ *    stock size and reachable, and a "Reset display scale" command
+ *    offers a way back from the command palette. The container's
+ *    rendered height shrinks with the zoom, so its layout height is
+ *    grown by the inverse factor (flex shrink disabled) to keep
+ *    dashboards filling the screen down to the bottom edge. The
+ *    range focuses on shrinking (60-110%). The font scale then
+ *    trims text only, on top of the UI scale: the core font size
+ *    variables are measured in real pixels with a probe element and
+ *    rewritten, multiplied, in a style element with !important, so
+ *    the core cannot override them back. At UI 80% and font 100%,
+ *    the text ends up at 80% too, and the font slider adjusts it
+ *    from there.
  *
  * 6. Wide notes, margins kept (always on, mobile only)
  *    Notes (editor and reading view) use the full width of a wide
@@ -288,13 +294,11 @@ function effectiveFontPercent(uiScale, fontScale) {
   return Math.round(clampUiScale(uiScale) * clampFontScale(fontScale) * 100);
 }
 
-// The plugin's own floating UI lives under the zoomed body, so it
-// counters the UI scale with this inverse factor and stays at stock
-// size (an empty string means: no countering, at 100%).
-function counterZoomFactor(uiScale) {
-  const scale = clampUiScale(uiScale);
-  if (scale === 1) return '';
-  return String(Math.round((1 / scale) * 1000) / 1000);
+// The zoomed container's rendered height shrinks by the scale, so
+// its layout height is grown to this percentage instead: rendered,
+// it covers the full screen height again.
+function scaleHeightPercent(uiScale) {
+  return Math.round((100 / clampUiScale(uiScale)) * 100) / 100;
 }
 
 // Compose the plugin's single style element: tab bar hiding, the font
@@ -649,51 +653,53 @@ class DuoOptimizePlugin extends Plugin {
 
   // --- Display scale (UI zoom + font trim) ---
 
-  // The element the font probe measures in: the app container, whose
-  // computed style carries the core font size variables. Falls back
-  // to the body when the container cannot be found.
+  // The app container: the element the UI zoom applies to, and whose
+  // computed style carries the core font size variables for the font
+  // probe. Falls back to the body when it cannot be found.
   scaleTarget() {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
     return doc.querySelector('.app-container') || doc.body;
   }
 
-  // UI scale: CSS zoom on the body. Zooming the root element makes
-  // the layout area itself grow or shrink, so the interface reflows
-  // to fill the screen at any scale; zooming a sub-element instead
-  // scales its rendered box and leaves a gap where the box ends
-  // (seen with the app container in Hearth dashboards). The plugin's
-  // own floating UI counters the zoom (see counterZoomFactor).
+  // UI scale: CSS zoom on the app container scales the whole layout,
+  // text included, and reflows instead of just magnifying a bitmap.
   applyUiScale() {
-    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const el = this.scaleTarget();
     const scale = clampUiScale(this.settings.uiScale);
     this.settings.uiScale = scale;
     if (scale === 1) {
-      doc.body.style.removeProperty('zoom');
+      el.style.removeProperty('zoom');
+      el.style.removeProperty('height');
+      el.style.removeProperty('flex-shrink');
       this.uiScaleEffective = null;
     } else {
-      doc.body.style.setProperty('zoom', String(scale));
+      el.style.setProperty('zoom', String(scale));
+      // The rendered height shrinks with the zoom and leaves a gap
+      // at the bottom (visible in Hearth dashboards): grow the
+      // layout height by the inverse factor, and stop the flex
+      // parent from shrinking it back
+      el.style.setProperty('height', `${scaleHeightPercent(scale)}%`);
+      el.style.setProperty('flex-shrink', '0');
       // Read back what the engine made of it, for diagnostics
       try {
-        const used = parseFloat(window.getComputedStyle(doc.body).zoom);
+        const used = parseFloat(window.getComputedStyle(el).zoom);
         this.uiScaleEffective = Number.isFinite(used) ? Math.abs(used - scale) < 0.01 : null;
       } catch (e) {
         this.uiScaleEffective = null;
       }
     }
-    this.updateFloatingButtons();
     this.updateScalePanel();
   }
 
   removeUiScale() {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
-    doc.body.style.removeProperty('zoom');
-    // Also clear the app-container zoom and box compensation an
-    // earlier version may have left behind
-    const container = doc.querySelector('.app-container');
-    if (container) {
-      container.style.removeProperty('zoom');
-      container.style.removeProperty('width');
-      container.style.removeProperty('height');
+    // Clear both possible targets, in case the target differed before
+    for (const target of [doc.body, doc.querySelector('.app-container')]) {
+      if (!target) continue;
+      target.style.removeProperty('zoom');
+      target.style.removeProperty('width');
+      target.style.removeProperty('height');
+      target.style.removeProperty('flex-shrink');
     }
   }
 
@@ -860,9 +866,6 @@ class DuoOptimizePlugin extends Plugin {
     p.uiValue.textContent = `${uiPct}%`;
     p.fontInput.value = String(fontPct);
     p.fontValue.textContent = `${fontPct}%`;
-    // The panel lives under the zoomed body: counter the UI scale so
-    // it always stays at stock size
-    p.el.style.zoom = counterZoomFactor(this.settings.uiScale);
     // Any operation on the panel counts as activity: restart the
     // auto-close countdown while the panel is open
     if (p.el.style.display !== 'none') this.armScalePanelTimer();
@@ -1073,9 +1076,7 @@ class DuoOptimizePlugin extends Plugin {
       if (!el) continue;
       el.style.top = topCss;
       el.style.display = show ? 'flex' : 'none';
-      // The buttons live under the zoomed body: counter the UI scale
-      // so they always stay at stock size
-      el.style.zoom = counterZoomFactor(this.settings.uiScale);
+
       if (this.buttonScrollHidden) {
         el.style.opacity = '0';
         el.style.pointerEvents = 'none';
@@ -1455,7 +1456,7 @@ module.exports.tabToggleRightOffset = tabToggleRightOffset;
 module.exports.clampUiScale = clampUiScale;
 module.exports.clampFontScale = clampFontScale;
 module.exports.effectiveFontPercent = effectiveFontPercent;
-module.exports.counterZoomFactor = counterZoomFactor;
+module.exports.scaleHeightPercent = scaleHeightPercent;
 module.exports.buildCustomCss = buildCustomCss;
 module.exports.UI_SCALE_MIN = UI_SCALE_MIN;
 module.exports.UI_SCALE_MAX = UI_SCALE_MAX;
