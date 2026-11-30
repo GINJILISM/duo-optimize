@@ -41,13 +41,18 @@
  *    mid-session, it stays on for that session.
  *
  * 5. Display scale
- *    A floating button opens a small panel with two sliders. The UI
- *    scale applies CSS zoom to the whole interface, so elements and
- *    text grow or shrink together and the layout reflows (unlike the
- *    core font size setting, which only changes text). The font scale
- *    then trims text only, on top of the UI scale, by multiplying the
- *    core font size variables: at UI 80% and font 100%, the text ends
- *    up at 80% too, and the font slider adjusts it from there.
+ *    A floating button in the top-left opens a small panel with two
+ *    sliders. The UI scale applies CSS zoom to the app container, so
+ *    elements and text grow or shrink together and the layout reflows
+ *    (unlike the core font size setting, which only changes text).
+ *    Menus, modals and this plugin's own buttons and panel live
+ *    outside the app container, so they always stay at stock size and
+ *    reachable, and a "Reset display scale" command offers a way back
+ *    from the command palette. The range focuses on shrinking
+ *    (60-110%). The font scale then trims text only, on top of the UI
+ *    scale, by multiplying the core font size variables: at UI 80%
+ *    and font 100%, the text ends up at 80% too, and the font slider
+ *    adjusts it from there.
  *
  * Settings are stored per device (localStorage) and never synced, so
  * each device keeps its own values and your PC is never affected.
@@ -103,6 +108,8 @@ const DEFAULT_SETTINGS = {
   fontScale: 1,
   // Show the floating button that opens the display scale panel
   showScaleButton: true,
+  // One-time scale reset marker (see loadSettings); '' = not done yet
+  scaleResetFor: '',
 };
 
 // --- Gesture state machine (DOM-free; verified by tests/run.js) ---
@@ -233,7 +240,10 @@ function tabToggleRightOffset({ tabBarHidden, sidebarButtons }) {
 
 // --- Display scale helpers (pure functions; verified by tests/settings-tests.js) ---
 const UI_SCALE_MIN = 0.6;
-const UI_SCALE_MAX = 1.3;
+// The point of the feature is shrinking the interface to fit more on
+// screen; only a little enlargement headroom is kept, so the layout
+// cannot spill far off screen.
+const UI_SCALE_MAX = 1.1;
 const FONT_SCALE_MIN = 0.8;
 const FONT_SCALE_MAX = 1.2;
 
@@ -431,6 +441,14 @@ class DuoOptimizePlugin extends Plugin {
       },
     });
 
+    this.addCommand({
+      id: 'reset-display-scale',
+      name: 'Reset display scale',
+      callback: async () => {
+        await this.resetDisplayScale();
+      },
+    });
+
     this.addSettingTab(new DuoOptimizeSettingTab(this.app, this));
   }
 
@@ -466,6 +484,17 @@ class DuoOptimizePlugin extends Plugin {
     }
     this.settings = resolveSettings(local, synced);
     if (!local || typeof local !== 'object') {
+      this.persistSettings();
+    }
+    // One-time rescue for 0.7.1: in 0.7.0 the zoom covered the whole
+    // body, so at a large scale the panel and buttons were scaled and
+    // pushed off screen too, leaving no way back. Reset the scales
+    // once, on the first run of this version, so everyone starts
+    // from 100% again.
+    if (this.settings.scaleResetFor !== '0.7.1') {
+      this.settings.uiScale = 1;
+      this.settings.fontScale = 1;
+      this.settings.scaleResetFor = '0.7.1';
       this.persistSettings();
     }
   }
@@ -555,20 +584,29 @@ class DuoOptimizePlugin extends Plugin {
 
   // --- Display scale (UI zoom + font trim) ---
 
-  // UI scale: CSS zoom on the body scales the whole layout, text
-  // included, and reflows instead of just magnifying a bitmap.
-  applyUiScale() {
+  // The element the scales apply to: the app container, so menus,
+  // modals and this plugin's own floating UI (all direct children of
+  // the body) stay at stock size and reachable at any scale. Falls
+  // back to the body when the container cannot be found.
+  scaleTarget() {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    return doc.querySelector('.app-container') || doc.body;
+  }
+
+  // UI scale: CSS zoom on the app container scales the whole layout,
+  // text included, and reflows instead of just magnifying a bitmap.
+  applyUiScale() {
+    const el = this.scaleTarget();
     const scale = clampUiScale(this.settings.uiScale);
     this.settings.uiScale = scale;
     if (scale === 1) {
-      doc.body.style.removeProperty('zoom');
+      el.style.removeProperty('zoom');
       this.uiScaleEffective = null;
     } else {
-      doc.body.style.setProperty('zoom', String(scale));
+      el.style.setProperty('zoom', String(scale));
       // Read back what the engine made of it, for diagnostics
       try {
-        const used = parseFloat(window.getComputedStyle(doc.body).zoom);
+        const used = parseFloat(window.getComputedStyle(el).zoom);
         this.uiScaleEffective = Number.isFinite(used) ? Math.abs(used - scale) < 0.01 : null;
       } catch (e) {
         this.uiScaleEffective = null;
@@ -579,15 +617,17 @@ class DuoOptimizePlugin extends Plugin {
 
   removeUiScale() {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    // Clear both possible targets, in case the target differed before
     doc.body.style.removeProperty('zoom');
+    const container = doc.querySelector('.app-container');
+    if (container) container.style.removeProperty('zoom');
   }
 
   // Font scale: a text-only trim on top of the UI scale, applied by
   // multiplying the core font size variables. Base values are captured
   // once, before our first override, so repeated changes never compound.
   captureFontBases() {
-    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
-    const cs = window.getComputedStyle(doc.body);
+    const cs = window.getComputedStyle(this.scaleTarget());
     const bases = {};
     for (const name of FONT_VARIABLES) {
       const px = parseFloat(cs.getPropertyValue(name));
@@ -597,7 +637,7 @@ class DuoOptimizePlugin extends Plugin {
   }
 
   applyFontScale() {
-    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const el = this.scaleTarget();
     const scale = clampFontScale(this.settings.fontScale);
     this.settings.fontScale = scale;
     if (!this.fontBaseValues) {
@@ -610,9 +650,9 @@ class DuoOptimizePlugin extends Plugin {
     const bases = this.fontBaseValues || {};
     for (const name of FONT_VARIABLES) {
       if (scale === 1 || !(name in bases)) {
-        doc.body.style.removeProperty(name);
+        el.style.removeProperty(name);
       } else {
-        doc.body.style.setProperty(name, `${Math.round(bases[name] * scale * 10) / 10}px`);
+        el.style.setProperty(name, `${Math.round(bases[name] * scale * 10) / 10}px`);
       }
     }
     this.updateScalePanel();
@@ -621,6 +661,10 @@ class DuoOptimizePlugin extends Plugin {
   removeFontScale() {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
     for (const name of FONT_VARIABLES) doc.body.style.removeProperty(name);
+    const container = doc.querySelector('.app-container');
+    if (container) {
+      for (const name of FONT_VARIABLES) container.style.removeProperty(name);
+    }
   }
 
   async setUiScale(value) {
@@ -633,6 +677,14 @@ class DuoOptimizePlugin extends Plugin {
     this.settings.fontScale = clampFontScale(value);
     await this.saveSettings();
     this.applyFontScale();
+  }
+
+  // Back to stock size; reachable from the command palette even when
+  // the panel itself is hard to reach.
+  async resetDisplayScale() {
+    await this.setUiScale(1);
+    await this.setFontScale(1);
+    new Notice('Duo Optimize: Display scale reset to 100%');
   }
 
   // --- Display scale panel (opened from the floating button) ---
@@ -763,15 +815,14 @@ class DuoOptimizePlugin extends Plugin {
     if (!p) return;
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
     const isTablet = doc.body.classList.contains('is-tablet');
+    p.el.style.left = '6px';
+    p.el.style.right = 'auto';
     if (!isTablet) {
       p.el.style.top = 'calc(env(safe-area-inset-top, 0px) + 56px)';
-      p.el.style.right = '6px';
       return;
     }
     const tabBarHidden = this.settings.hideTabBarOnTablet;
     const titleBarOff = this.readTitleBarConfig() === false;
-    // Below the two stacked buttons in the top-right column
-    const top = floatingTopOffset({ tabBarHidden, titleBarOff }) + 84;
     const vis = floatingButtonsVisibility({
       isTablet,
       tabBarHidden,
@@ -779,8 +830,10 @@ class DuoOptimizePlugin extends Plugin {
       showSidebar: this.settings.showSidebarButtons,
       showScale: this.settings.showScaleButton,
     });
+    // Under the scale button in the top-left (which itself stacks
+    // under the left sidebar button while the tab bar is hidden)
+    const top = floatingTopOffset({ tabBarHidden, titleBarOff }) + (vis.left ? 84 : 46);
     p.el.style.top = `calc(env(safe-area-inset-top, 0px) + ${top}px)`;
-    p.el.style.right = `${tabToggleRightOffset({ tabBarHidden, sidebarButtons: vis.right })}px`;
   }
 
   makeFloatingButton(className, icon, fallbackText, label, onClick) {
@@ -938,12 +991,15 @@ class DuoOptimizePlugin extends Plugin {
       b.toggle.style.transform = '';
       b.toggle.style.right = `${rightOffset}px`;
     }
-    // The scale button stacks under the toggle button, in the same column
+    // The scale button lives in the top-left corner, so it is always
+    // reachable. While the tab bar is hidden, the left sidebar button
+    // sits in the corner and the scale button stacks underneath it.
     if (b.scale) {
-      b.scale.style.top = `calc(env(safe-area-inset-top, 0px) + ${top + 38}px)`;
-      b.scale.style.left = 'auto';
+      const scaleTop = top + (vis.left ? 38 : 0);
+      b.scale.style.top = `calc(env(safe-area-inset-top, 0px) + ${scaleTop}px)`;
+      b.scale.style.left = '6px';
+      b.scale.style.right = 'auto';
       b.scale.style.transform = '';
-      b.scale.style.right = `${rightOffset}px`;
     }
     if (this.scalePanel && this.scalePanel.el.style.display !== 'none') {
       this.positionScalePanel();
@@ -1231,15 +1287,15 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
 
     containerEl.createEl('h3', { text: 'Display scale' });
     containerEl.createEl('p', {
-      text: 'The UI scale zooms the whole interface: buttons, sidebars and text grow or shrink together and the layout reflows. The font scale then trims text only, relative to the UI scale, so at UI 80% and font 100% the text ends up at 80% as well. While the font scale is not at 100%, it overrides the core font size variables for UI and note text.',
+      text: 'The UI scale zooms the whole interface: buttons, sidebars and text grow or shrink together and the layout reflows. Menus, modals and the floating buttons stay at stock size, so the controls are always reachable. The font scale then trims text only, relative to the UI scale, so at UI 80% and font 100% the text ends up at 80% as well. While the font scale is not at 100%, it overrides the core font size variables for UI and note text.',
     });
 
     new Setting(containerEl)
       .setName('UI scale (%)')
-      .setDesc('60-130%. 100% is the stock size.')
+      .setDesc('60-110%. 100% is the stock size. The range focuses on shrinking, to fit more on screen.')
       .addSlider((slider) =>
         slider
-          .setLimits(60, 130, 1)
+          .setLimits(60, 110, 1)
           .setValue(Math.round(this.plugin.settings.uiScale * 100))
           .setDynamicTooltip()
           .onChange(async (value) => {
@@ -1263,7 +1319,7 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName('Show the display scale button')
       .setDesc(
-        'Shows a small button under the tab bar toggle button in the tablet layout. Tapping it opens a small panel with the two sliders above. The "Adjust display scale" command does the same.'
+        'Shows a small button in the top-left corner in the tablet layout (under the sidebar button while the tab bar is hidden). Tapping it opens a small panel with the two sliders above. The "Adjust display scale" command does the same, and "Reset display scale" returns both sliders to 100% from the command palette.'
       )
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.showScaleButton).onChange(async (value) => {

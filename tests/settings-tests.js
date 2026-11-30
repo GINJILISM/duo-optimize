@@ -147,11 +147,12 @@ test('表示スケールの既定値: どちらも等倍、ボタンはオン', 
   assert.strictEqual(DEFAULT_SETTINGS.showScaleButton, true);
 });
 
-test('UIスケールのクランプは 0.6〜1.3', () => {
+test('UIスケールのクランプは 0.6〜1.1（縮小中心）', () => {
   assert.strictEqual(clampUiScale(1), 1);
   assert.strictEqual(clampUiScale(0.8), 0.8);
   assert.strictEqual(clampUiScale(0.2), 0.6);
-  assert.strictEqual(clampUiScale(2), 1.3);
+  assert.strictEqual(clampUiScale(1.1), 1.1);
+  assert.strictEqual(clampUiScale(2), 1.1);
   assert.strictEqual(clampUiScale(0.876), 0.88);
   // 不正な値は等倍に戻す
   assert.strictEqual(clampUiScale(NaN), 1);
@@ -176,7 +177,11 @@ test('実効フォントサイズは UIスケール × フォントスケール'
   assert.strictEqual(effectiveFontPercent(0.8, 1.1), 88);
   assert.strictEqual(effectiveFontPercent(0.8, 0.9), 72);
   // 範囲外はクランプしてから掛ける
-  assert.strictEqual(effectiveFontPercent(2, 2), 156);
+  assert.strictEqual(effectiveFontPercent(2, 2), 132);
+});
+
+test('スケール救済のリセットマーカーは既定で空', () => {
+  assert.strictEqual(DEFAULT_SETTINGS.scaleResetFor, '');
 });
 
 console.log(`\n${passed} tests passed`);
