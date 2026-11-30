@@ -11,6 +11,7 @@ const {
   clampUiScale,
   clampFontScale,
   effectiveFontPercent,
+  scaleCompensationPercent,
   buildCustomCss,
   DEFAULT_SETTINGS,
 } = require('../main.js');
@@ -226,12 +227,21 @@ test('カスタムCSS: フォントスケールは実測ベースを倍率で書
   assert.ok(!partial.includes('--font-text-size'));
 });
 
-test('カスタムCSS: ノート全幅は行幅変数とサイザーの上限を外す', () => {
+test('カスタムCSS: ノート幅拡張は行幅とサイザーの上限を外し、マージンは元のまま', () => {
   const css = buildCustomCss({ hideTabBar: false, fontBases: {}, fontScale: 1, fullWidthNotes: true });
   assert.ok(css.includes('--file-line-width: 100%'));
   assert.ok(css.includes('.markdown-preview-sizer'));
   assert.ok(css.includes('.cm-sizer'));
   assert.ok(css.includes('max-width: none !important'));
+  // マージン変数には触らない（元の余白を維持する）
+  assert.ok(!css.includes('--file-margins'));
+});
+
+test('ズーム補正率はスケールの逆数（%）', () => {
+  assert.strictEqual(scaleCompensationPercent(1), 100);
+  assert.strictEqual(scaleCompensationPercent(0.5), 200);
+  assert.strictEqual(scaleCompensationPercent(0.8), 125);
+  assert.strictEqual(scaleCompensationPercent(2), 90.91); // クランプ後の 1.1 で計算
 });
 
 test('ノート全幅は既定でオフ', () => {

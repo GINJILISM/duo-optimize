@@ -56,13 +56,13 @@
  *    At UI 80% and font 100%, the text ends up at 80% too, and the
  *    font slider adjusts it from there.
  *
- * 6. Full-width notes
- *    An option to drop the left and right margins of notes (editor
- *    and reading view) on this device only, like turning the core
- *    "Readable line length" setting off, but per device: the file
- *    line width variable is opened up and the content sizers are
- *    uncapped. Handy on a wide unfolded screen, combined with a
- *    smaller UI scale.
+ * 6. Wide notes, margins kept
+ *    An option to let notes (editor and reading view) use the full
+ *    width of a wide screen on this device only, while keeping the
+ *    original side margins: the file line width variable is opened
+ *    up and the content sizers are uncapped, but the file margins
+ *    variable is left untouched. Like turning the core "Readable
+ *    line length" setting off, but per device, and with margins.
  *
  * Settings are stored per device (localStorage) and never synced, so
  * each device keeps its own values and your PC is never affected.
@@ -120,7 +120,7 @@ const DEFAULT_SETTINGS = {
   showScaleButton: true,
   // One-time scale reset marker (see loadSettings); '' = not done yet
   scaleResetFor: '',
-  // Drop the left/right margins of notes on this device
+  // Widen notes to the full screen on this device, margins kept
   fullWidthNotes: false,
 };
 
@@ -289,6 +289,14 @@ function effectiveFontPercent(uiScale, fontScale) {
   return Math.round(clampUiScale(uiScale) * clampFontScale(fontScale) * 100);
 }
 
+// Zooming a non-root element scales its rendered box, so at 80% the
+// app container would only cover 80% of the screen and leave a gap.
+// Compensate by growing the layout box by the inverse factor: the
+// rendered size lands back at exactly 100% of the screen.
+function scaleCompensationPercent(uiScale) {
+  return Math.round((100 / clampUiScale(uiScale)) * 100) / 100;
+}
+
 // Compose the plugin's single style element: tab bar hiding, the font
 // scale (measured base sizes, multiplied, with !important so the core
 // cannot override them back), and full-width notes. An empty string
@@ -312,7 +320,9 @@ function buildCustomCss({ hideTabBar, fontBases, fontScale, fullWidthNotes }) {
     if (decls.length) parts.push(`.app-container { ${decls.join(' ')} }`);
   }
   if (fullWidthNotes) {
-    parts.push('.app-container { --file-line-width: 100%; --file-margins: 0px; }');
+    // Open the line width up, but keep --file-margins as the core
+    // defines it, so the note keeps its usual side margins
+    parts.push('.app-container { --file-line-width: 100%; }');
     parts.push(
       'body .markdown-preview-view .markdown-preview-sizer { max-width: none !important; }'
     );
@@ -496,11 +506,11 @@ class DuoOptimizePlugin extends Plugin {
 
     this.addCommand({
       id: 'toggle-full-width-notes',
-      name: 'Toggle full-width notes',
+      name: 'Toggle keep margins',
       callback: async () => {
         await this.toggleFullWidthNotes();
         new Notice(
-          `Duo Optimize: Full-width notes ${this.settings.fullWidthNotes ? 'on' : 'off'}`
+          `Duo Optimize: Keep margins ${this.settings.fullWidthNotes ? 'on' : 'off'}`
         );
       },
     });
@@ -666,9 +676,17 @@ class DuoOptimizePlugin extends Plugin {
     this.settings.uiScale = scale;
     if (scale === 1) {
       el.style.removeProperty('zoom');
+      el.style.removeProperty('width');
+      el.style.removeProperty('height');
       this.uiScaleEffective = null;
     } else {
       el.style.setProperty('zoom', String(scale));
+      // Grow the layout box by the inverse factor, so the zoomed
+      // rendering still covers the whole screen (no gap at the
+      // bottom or the side)
+      const comp = `${scaleCompensationPercent(scale)}%`;
+      el.style.setProperty('width', comp);
+      el.style.setProperty('height', comp);
       // Read back what the engine made of it, for diagnostics
       try {
         const used = parseFloat(window.getComputedStyle(el).zoom);
@@ -683,9 +701,12 @@ class DuoOptimizePlugin extends Plugin {
   removeUiScale() {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
     // Clear both possible targets, in case the target differed before
-    doc.body.style.removeProperty('zoom');
-    const container = doc.querySelector('.app-container');
-    if (container) container.style.removeProperty('zoom');
+    for (const target of [doc.body, doc.querySelector('.app-container')]) {
+      if (!target) continue;
+      target.style.removeProperty('zoom');
+      target.style.removeProperty('width');
+      target.style.removeProperty('height');
+    }
   }
 
   // Font scale: a text-only trim on top of the UI scale. The core
@@ -728,7 +749,7 @@ class DuoOptimizePlugin extends Plugin {
     this.updateScalePanel();
   }
 
-  // Full-width notes: drop the side margins of notes on this device
+  // Wide notes with the original side margins kept (per device)
   async toggleFullWidthNotes() {
     this.settings.fullWidthNotes = !this.settings.fullWidthNotes;
     await this.saveSettings();
@@ -869,7 +890,7 @@ class DuoOptimizePlugin extends Plugin {
     p.fontInput.value = String(fontPct);
     p.fontValue.textContent = `${fontPct}%`;
     if (p.widthBtn) {
-      p.widthBtn.textContent = `Full-width notes: ${this.settings.fullWidthNotes ? 'On' : 'Off'}`;
+      p.widthBtn.textContent = `Keep margins: ${this.settings.fullWidthNotes ? 'On' : 'Off'}`;
     }
     // Any operation on the panel counts as activity: restart the
     // auto-close countdown while the panel is open
@@ -1426,9 +1447,9 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Full-width notes')
+      .setName('Keep margins for wide notes')
       .setDesc(
-        'Removes the left and right margins in the editor and reading view on this device only, like turning the core "Readable line length" editor setting off, but per device. The "Toggle full-width notes" command and the button in the scale panel do the same.'
+        'Lets notes use the full width of the screen in the editor and reading view on this device only, while keeping the original side margins. Like turning the core "Readable line length" editor setting off, but per device and with margins. The "Toggle keep margins" command and the button in the scale panel do the same.'
       )
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.fullWidthNotes).onChange(async (value) => {
@@ -1474,6 +1495,7 @@ module.exports.tabToggleRightOffset = tabToggleRightOffset;
 module.exports.clampUiScale = clampUiScale;
 module.exports.clampFontScale = clampFontScale;
 module.exports.effectiveFontPercent = effectiveFontPercent;
+module.exports.scaleCompensationPercent = scaleCompensationPercent;
 module.exports.buildCustomCss = buildCustomCss;
 module.exports.UI_SCALE_MIN = UI_SCALE_MIN;
 module.exports.UI_SCALE_MAX = UI_SCALE_MAX;
