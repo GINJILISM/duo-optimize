@@ -172,7 +172,7 @@ test('実効フォントサイズは UIスケール × フォントスケール'
   // 要素を縮めるとフォントも自動で追随する
   assert.strictEqual(effectiveFontPercent(0.8, 1), 80);
   assert.strictEqual(effectiveFontPercent(1, 1), 100);
-  assert.strictEqual(effectiveFontPercent(1.2, 1), 120);
+  assert.strictEqual(effectiveFontPercent(1.1, 1), 110);
   // フォント側は相対の微調整
   assert.strictEqual(effectiveFontPercent(0.8, 1.1), 88);
   assert.strictEqual(effectiveFontPercent(0.8, 0.9), 72);
