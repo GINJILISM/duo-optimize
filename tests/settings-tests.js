@@ -11,7 +11,6 @@ const {
   clampUiScale,
   clampFontScale,
   effectiveFontPercent,
-  scaleHeightPercent,
   buildCustomCss,
   DEFAULT_SETTINGS,
 } = require('../main.js');
@@ -229,11 +228,15 @@ test('カスタムCSS: ノート幅拡張（マージン維持）は常時入り
   assert.ok(!css.includes('--file-margins'));
 });
 
-test('高さ補正率はスケールの逆数（%）', () => {
-  assert.strictEqual(scaleHeightPercent(1), 100);
-  assert.strictEqual(scaleHeightPercent(0.8), 125);
-  assert.strictEqual(scaleHeightPercent(0.5), 166.67); // 下限 0.6 にクランプされる
-  assert.strictEqual(scaleHeightPercent(2), 90.91); // 上限 1.1 にクランプされる
+test('カスタムCSS: UIスケールの高さ補正は dvh をスケールで割り !important で出す', () => {
+  const css = buildCustomCss({ hideTabBar: false, fontBases: {}, fontScale: 1, uiScale: 0.8 });
+  assert.ok(css.includes('.app-container { height: calc(100vh / 0.8) !important; height: calc(100dvh / 0.8) !important; flex-shrink: 0 !important; }'));
+  // 等倍では補正は出さない
+  const none = buildCustomCss({ hideTabBar: false, fontBases: {}, fontScale: 1, uiScale: 1 });
+  assert.ok(!none.includes('100dvh'));
+  // 範囲外はクランプしてから割る
+  const clamped = buildCustomCss({ hideTabBar: false, fontBases: {}, fontScale: 1, uiScale: 2 });
+  assert.ok(clamped.includes('calc(100dvh / 1.1)'));
 });
 
 console.log(`\n${passed} tests passed`);
