@@ -779,6 +779,8 @@ class DuoOptimizePlugin extends Plugin {
       type = null;
     }
     const phone = this.isPhoneLayout();
+    // Folded shut, the panel has no business staying open either.
+    if (phone) this.closeScalePanel();
     if (type === this.activeViewType && phone === this.phoneLayout) {
       this.updateScalePanel();
       return;
@@ -979,10 +981,34 @@ class DuoOptimizePlugin extends Plugin {
     panel.style.background = 'var(--background-secondary)';
     panel.style.border = '1px solid var(--background-modifier-border)';
     panel.style.borderRadius = '12px';
-    panel.style.padding = '10px 12px';
-    panel.style.width = '216px';
+    panel.style.padding = '12px 14px';
+    panel.style.width = '228px';
     panel.style.boxShadow = '0 4px 16px rgba(0, 0, 0, 0.25)';
     panel.style.color = 'var(--text-normal)';
+
+    const header = doc.createElement('div');
+    header.style.display = 'flex';
+    header.style.justifyContent = 'space-between';
+    header.style.alignItems = 'center';
+    header.style.marginBottom = '10px';
+    const title = doc.createElement('span');
+    title.textContent = 'Display scale';
+    title.style.fontSize = '13px';
+    title.style.fontWeight = '600';
+    const closeBtn = doc.createElement('button');
+    closeBtn.textContent = '×';
+    closeBtn.style.background = 'transparent';
+    closeBtn.style.border = 'none';
+    closeBtn.style.boxShadow = 'none';
+    closeBtn.style.fontSize = '16px';
+    closeBtn.style.lineHeight = '1';
+    closeBtn.style.height = 'auto';
+    closeBtn.style.padding = '2px 6px';
+    closeBtn.style.color = 'var(--text-muted)';
+    closeBtn.addEventListener('click', () => this.closeScalePanel());
+    header.appendChild(title);
+    header.appendChild(closeBtn);
+    panel.appendChild(header);
 
     const makeRow = (labelText) => {
       const row = doc.createElement('div');
@@ -1039,9 +1065,18 @@ class DuoOptimizePlugin extends Plugin {
     const viewLabel = doc.createElement('span');
     viewLabel.style.fontSize = '11px';
     viewLabel.style.color = 'var(--text-muted)';
+    viewLabel.style.flex = '1';
+    viewLabel.style.minWidth = '0';
+    viewLabel.style.overflow = 'hidden';
+    viewLabel.style.textOverflow = 'ellipsis';
+    viewLabel.style.whiteSpace = 'nowrap';
     const viewToggle = doc.createElement('button');
     viewToggle.style.fontSize = '11px';
     viewToggle.style.whiteSpace = 'nowrap';
+    viewToggle.style.flexShrink = '0';
+    viewToggle.style.height = 'auto';
+    viewToggle.style.padding = '4px 10px';
+    viewToggle.style.borderRadius = '8px';
     viewToggle.addEventListener('click', async () => {
       await this.toggleCurrentViewUnscaled();
     });
@@ -1059,6 +1094,9 @@ class DuoOptimizePlugin extends Plugin {
     const reset = doc.createElement('button');
     reset.textContent = 'Reset';
     reset.style.fontSize = '11px';
+    reset.style.height = 'auto';
+    reset.style.padding = '4px 10px';
+    reset.style.borderRadius = '8px';
     reset.addEventListener('click', async () => {
       await this.setUiScale(1);
       await this.setFontScale(1);
