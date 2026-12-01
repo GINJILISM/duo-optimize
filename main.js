@@ -41,7 +41,7 @@
  *    mid-session, it stays on for that session.
  *
  * 5. Display scale
- *    A floating button in the top-left opens a small panel with two
+ *    A floating button in the top-right opens a small panel with two
  *    sliders. The UI scale grows the app container's layout box to
  *    the window size divided by the scale (plain pixels, computed in
  *    JS, set inline with !important) and scales the rendered result
@@ -255,6 +255,20 @@ function floatingTopOffset({ tabBarHidden, titleBarOff }) {
 // Shifts inward when it sits next to the right sidebar button.
 function tabToggleRightOffset({ tabBarHidden, sidebarButtons }) {
   return tabBarHidden && sidebarButtons ? 44 : 6;
+}
+
+// Right offset (px) for the display scale button, which sits in the
+// top-right next to the tab bar's own right-side controls. While the
+// tab bar is shown, the core's cluster (new tab, dropdown, right
+// sidebar toggle) occupies the corner, so the button parks just left
+// of it. While the tab bar is hidden, it parks just left of the tab
+// toggle button, or of the right sidebar button when there is no
+// toggle, or in the corner when it is alone.
+function scaleButtonRightOffset({ tabBarHidden, toggleVisible, toggleRight, sidebarVisible }) {
+  if (!tabBarHidden) return 124;
+  if (toggleVisible) return toggleRight + 36;
+  if (sidebarVisible) return 44;
+  return 6;
 }
 
 // --- Display scale helpers (pure functions; verified by tests/settings-tests.js) ---
@@ -987,9 +1001,9 @@ class DuoOptimizePlugin extends Plugin {
     if (!p) return;
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
     const isTablet = doc.body.classList.contains('is-tablet');
-    p.el.style.left = '6px';
-    p.el.style.right = 'auto';
     if (!isTablet) {
+      p.el.style.left = '6px';
+      p.el.style.right = 'auto';
       p.el.style.top = 'calc(env(safe-area-inset-top, 0px) + 56px)';
       return;
     }
@@ -1002,9 +1016,16 @@ class DuoOptimizePlugin extends Plugin {
       showSidebar: this.settings.showSidebarButtons,
       showScale: this.settings.showScaleButton,
     });
-    // Under the scale button in the top-left (which itself stacks
-    // under the left sidebar button while the tab bar is hidden)
-    const top = floatingTopOffset({ tabBarHidden, titleBarOff }) + (vis.left ? 84 : 46);
+    // Under the scale button in the top-right, right edges aligned
+    const scaleRight = scaleButtonRightOffset({
+      tabBarHidden,
+      toggleVisible: vis.toggle,
+      toggleRight: tabToggleRightOffset({ tabBarHidden, sidebarButtons: vis.right }),
+      sidebarVisible: vis.right,
+    });
+    const top = floatingTopOffset({ tabBarHidden, titleBarOff }) + 38;
+    p.el.style.left = 'auto';
+    p.el.style.right = `${scaleRight}px`;
     p.el.style.top = `calc(env(safe-area-inset-top, 0px) + ${top}px)`;
   }
 
@@ -1164,14 +1185,18 @@ class DuoOptimizePlugin extends Plugin {
       b.toggle.style.transform = '';
       b.toggle.style.right = `${rightOffset}px`;
     }
-    // The scale button lives in the top-left corner, so it is always
-    // reachable. While the tab bar is hidden, the left sidebar button
-    // sits in the corner and the scale button stacks underneath it.
+    // The scale button lives in the top-right, next to the tab bar's
+    // own right-side controls (or next to the tab toggle button
+    // while the tab bar is hidden), on the same row as the others.
     if (b.scale) {
-      const scaleTop = top + (vis.left ? 38 : 0);
-      b.scale.style.top = `calc(env(safe-area-inset-top, 0px) + ${scaleTop}px)`;
-      b.scale.style.left = '6px';
-      b.scale.style.right = 'auto';
+      const scaleRight = scaleButtonRightOffset({
+        tabBarHidden,
+        toggleVisible: vis.toggle,
+        toggleRight: rightOffset,
+        sidebarVisible: vis.right,
+      });
+      b.scale.style.left = 'auto';
+      b.scale.style.right = `${scaleRight}px`;
       b.scale.style.transform = '';
     }
     if (this.scalePanel && this.scalePanel.el.style.display !== 'none') {
@@ -1492,7 +1517,7 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName('Show the display scale button')
       .setDesc(
-        'Shows a small button in the top-left corner in the tablet layout (under the sidebar button while the tab bar is hidden). Tapping it opens a small panel with the two sliders above; the panel closes itself after 10 seconds without an operation. The "Adjust display scale" command does the same, and "Reset display scale" returns both sliders to 100% from the command palette.'
+        'Shows a small button in the top-right corner in the tablet layout, next to the tab bar\'s right-side controls (next to the tab toggle button while the tab bar is hidden). Tapping it opens a small panel with the two sliders above; the panel closes itself after 10 seconds without an operation. The "Adjust display scale" command does the same, and "Reset display scale" returns both sliders to 100% from the command palette.'
       )
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.showScaleButton).onChange(async (value) => {
@@ -1521,6 +1546,7 @@ module.exports.scrollButtonAction = scrollButtonAction;
 module.exports.floatingButtonsVisibility = floatingButtonsVisibility;
 module.exports.floatingTopOffset = floatingTopOffset;
 module.exports.tabToggleRightOffset = tabToggleRightOffset;
+module.exports.scaleButtonRightOffset = scaleButtonRightOffset;
 module.exports.clampUiScale = clampUiScale;
 module.exports.clampFontScale = clampFontScale;
 module.exports.effectiveFontPercent = effectiveFontPercent;

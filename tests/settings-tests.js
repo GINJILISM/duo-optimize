@@ -8,6 +8,7 @@ const {
   floatingButtonsVisibility,
   floatingTopOffset,
   tabToggleRightOffset,
+  scaleButtonRightOffset,
   clampUiScale,
   clampFontScale,
   effectiveFontPercent,
@@ -131,6 +132,32 @@ test('切替ボタンの右端オフセットは、サイドバーボタンと�
   assert.strictEqual(tabToggleRightOffset({ tabBarHidden: true, sidebarButtons: true }), 44);
   assert.strictEqual(tabToggleRightOffset({ tabBarHidden: true, sidebarButtons: false }), 6);
   assert.strictEqual(tabToggleRightOffset({ tabBarHidden: false, sidebarButtons: true }), 6);
+});
+
+test('スケールボタンの右端オフセット: タブバー表示中は本体クラスタの左、非表示中は切替ボタンの左', () => {
+  // タブバー表示中は、本体の右上クラスタ（新規タブ・ドロップダウン・右サイドバー）の左隣
+  assert.strictEqual(
+    scaleButtonRightOffset({ tabBarHidden: false, toggleVisible: false, toggleRight: 6, sidebarVisible: false }),
+    124
+  );
+  // タブバー非表示中は、タブ切替ボタン（右オフセット+36）の左隣
+  assert.strictEqual(
+    scaleButtonRightOffset({ tabBarHidden: true, toggleVisible: true, toggleRight: 44, sidebarVisible: true }),
+    80
+  );
+  assert.strictEqual(
+    scaleButtonRightOffset({ tabBarHidden: true, toggleVisible: true, toggleRight: 6, sidebarVisible: false }),
+    42
+  );
+  // 切替ボタンが無ければ右サイドバーボタンの左隣、どちらも無ければ隅
+  assert.strictEqual(
+    scaleButtonRightOffset({ tabBarHidden: true, toggleVisible: false, toggleRight: 6, sidebarVisible: true }),
+    44
+  );
+  assert.strictEqual(
+    scaleButtonRightOffset({ tabBarHidden: true, toggleVisible: false, toggleRight: 6, sidebarVisible: false }),
+    6
+  );
 });
 
 test('サイドバーの代替ボタンは既定でオン', () => {
