@@ -698,6 +698,33 @@ class DuoOptimizePlugin extends Plugin {
     this.updateScalePanel();
   }
 
+  // Measure which element in the height chain comes up short under
+  // the UI scale: layout (client) heights vs rendered (rect)
+  // heights, for the window, the app container, the workspace and
+  // the active leaf / Hearth view. Shown in the settings diagnostics
+  // so a remaining bottom gap can be pinned to one element instead
+  // of guessed at.
+  snapshotLayout() {
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const fmt = (el) => {
+      if (!el) return '-';
+      const rect = el.getBoundingClientRect();
+      return `${Math.round(el.clientHeight)}/${Math.round(rect.height)}`;
+    };
+    try {
+      const container = doc.querySelector('.app-container');
+      const workspace = doc.querySelector('.workspace');
+      const leaf = doc.querySelector('.workspace-leaf.mod-active .view-content');
+      const hearth = doc.querySelector('.hearth-view');
+      return (
+        `win ${Math.round(window.innerHeight)}, app ${fmt(container)}, ` +
+        `ws ${fmt(workspace)}, leaf ${fmt(leaf)}, hearth ${fmt(hearth)}`
+      );
+    } catch (e) {
+      return 'unavailable';
+    }
+  }
+
   removeUiScale() {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
     // Clear both possible targets, in case the target differed before
@@ -1442,7 +1469,7 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
       );
 
     containerEl.createEl('p', {
-      text: `Diagnostics: ${this.plugin.swallowedCount} move events swallowed, ${this.plugin.layoutRepairCount} layout repairs, last check: "${this.plugin.lastLayoutCheck}". UI scale: ${Math.round(this.plugin.settings.uiScale * 100)}% (applied: ${this.plugin.uiScaleEffective === null ? 'unknown' : this.plugin.uiScaleEffective ? 'yes' : 'no'}), font scale: ${Math.round(this.plugin.settings.fontScale * 100)}% (font sizes measured: ${this.plugin.fontBaseValues ? Object.keys(this.plugin.fontBaseValues).length : 0}/6). Reopen the settings to refresh.`,
+      text: `Diagnostics: ${this.plugin.swallowedCount} move events swallowed, ${this.plugin.layoutRepairCount} layout repairs, last check: "${this.plugin.lastLayoutCheck}". UI scale: ${Math.round(this.plugin.settings.uiScale * 100)}% (applied: ${this.plugin.uiScaleEffective === null ? 'unknown' : this.plugin.uiScaleEffective ? 'yes' : 'no'}), font scale: ${Math.round(this.plugin.settings.fontScale * 100)}% (font sizes measured: ${this.plugin.fontBaseValues ? Object.keys(this.plugin.fontBaseValues).length : 0}/6). Layout (client/rendered px): ${this.plugin.snapshotLayout()}. Reopen the settings to refresh.`,
     });
   }
 }
