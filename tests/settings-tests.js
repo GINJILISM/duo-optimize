@@ -9,6 +9,8 @@ const {
   floatingTopOffset,
   tabToggleRightOffset,
   scaleButtonRightOffset,
+  effectiveUiScale,
+  parseViewTypeList,
   clampUiScale,
   clampFontScale,
   effectiveFontPercent,
@@ -134,11 +136,16 @@ test('切替ボタンの右端オフセットは、サイドバーボタンと�
   assert.strictEqual(tabToggleRightOffset({ tabBarHidden: false, sidebarButtons: true }), 6);
 });
 
-test('スケールボタンの右端オフセット: タブバー表示中は本体クラスタの左、非表示中は切替ボタンの左', () => {
-  // タブバー表示中は、本体の右上クラスタ（新規タブ・ドロップダウン・右サイドバー）の左隣
+test('スケールボタンの右端オフセット: 切替ボタンと横並び、非表示中も同じ列', () => {
+  // タブバー表示中も、タブ切替ボタン（右オフセット+36）の左隣に並べる
+  assert.strictEqual(
+    scaleButtonRightOffset({ tabBarHidden: false, toggleVisible: true, toggleRight: 6, sidebarVisible: false }),
+    42
+  );
+  // 切替ボタンが無くても同じ位置（42）に置く
   assert.strictEqual(
     scaleButtonRightOffset({ tabBarHidden: false, toggleVisible: false, toggleRight: 6, sidebarVisible: false }),
-    124
+    42
   );
   // タブバー非表示中は、タブ切替ボタン（右オフセット+36）の左隣
   assert.strictEqual(
@@ -158,6 +165,29 @@ test('スケールボタンの右端オフセット: タブバー表示中は本
     scaleButtonRightOffset({ tabBarHidden: true, toggleVisible: false, toggleRight: 6, sidebarVisible: false }),
     6
   );
+});
+
+test('実効スケール: 折りたたみ中と対象ビューでは 100% に止まり、それ以外は選択値どおり', () => {
+  const list = ['excalidraw'];
+  // 通常は選択値どおり（クランプも効く）
+  assert.strictEqual(effectiveUiScale({ uiScale: 0.8, phoneLayout: false, activeViewType: 'markdown', unscaledViewTypes: list }), 0.8);
+  assert.strictEqual(effectiveUiScale({ uiScale: 2, phoneLayout: false, activeViewType: 'markdown', unscaledViewTypes: list }), 1.1);
+  // 折りたたみ中は止まる
+  assert.strictEqual(effectiveUiScale({ uiScale: 0.8, phoneLayout: true, activeViewType: 'markdown', unscaledViewTypes: list }), 1);
+  // 対象ビュー（excalidraw）では止まる
+  assert.strictEqual(effectiveUiScale({ uiScale: 0.8, phoneLayout: false, activeViewType: 'excalidraw', unscaledViewTypes: list }), 1);
+  // ビュー不明・リスト不正でも選択値どおり
+  assert.strictEqual(effectiveUiScale({ uiScale: 0.8, phoneLayout: false, activeViewType: null, unscaledViewTypes: list }), 0.8);
+  assert.strictEqual(effectiveUiScale({ uiScale: 0.8, phoneLayout: false, activeViewType: 'excalidraw', unscaledViewTypes: null }), 0.8);
+  // 既定リストに excalidraw が入っている
+  assert.deepStrictEqual(DEFAULT_SETTINGS.unscaledViewTypes, ['excalidraw']);
+});
+
+test('ビュータイプ一覧のパース: カンマ区切り、前後の空白と重複を落とす', () => {
+  assert.deepStrictEqual(parseViewTypeList('excalidraw, kanban'), ['excalidraw', 'kanban']);
+  assert.deepStrictEqual(parseViewTypeList(' excalidraw ,excalidraw,,'), ['excalidraw']);
+  assert.deepStrictEqual(parseViewTypeList(''), []);
+  assert.deepStrictEqual(parseViewTypeList(null), []);
 });
 
 test('サイドバーの代替ボタンは既定でオン', () => {

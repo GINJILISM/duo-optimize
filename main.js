@@ -64,7 +64,16 @@
  *    probe element and rewritten, multiplied, in a style element
  *    with !important, so the core cannot override them back. At UI
  *    80% and font 100%, the text ends up at 80% too, and the font
- *    slider adjusts it from there.
+ *    slider adjusts it from there. The scale suspends itself in two
+ *    situations and restores itself afterwards, without touching
+ *    the chosen value: while the device is folded (the extra room
+ *    only exists unfolded), and while a view type from the
+ *    unscaled list is active — canvas drawing views such as
+ *    Excalidraw convert pointer positions assuming the rendered and
+ *    layout sizes match, so touches land offset under a transform;
+ *    text views convert from the rendered rect and are unaffected.
+ *    Excalidraw is on the list by default, and the scale panel can
+ *    add the current view's type with one tap.
  *
  * 6. Wide notes, margins kept (always on, mobile only)
  *    Notes (editor and reading view) use the full width of a wide
@@ -127,6 +136,9 @@ const DEFAULT_SETTINGS = {
   fontScale: 1,
   // Show the floating button that opens the display scale panel
   showScaleButton: true,
+  // View types that always run at 100% while active (their pointer
+  // handling misplaces touches under the transform scale)
+  unscaledViewTypes: ['excalidraw'],
   // One-time scale reset marker (see loadSettings); '' = not done yet
   scaleResetFor: '',
 };
@@ -258,14 +270,13 @@ function tabToggleRightOffset({ tabBarHidden, sidebarButtons }) {
 }
 
 // Right offset (px) for the display scale button, which sits in the
-// top-right next to the tab bar's own right-side controls. While the
-// tab bar is shown, the core's cluster (new tab, dropdown, right
-// sidebar toggle) occupies the corner, so the button parks just left
-// of it. While the tab bar is hidden, it parks just left of the tab
-// toggle button, or of the right sidebar button when there is no
-// toggle, or in the corner when it is alone.
+// top-right in a row with the tab toggle button: just left of the
+// toggle when it is shown, and at the same spot when it is not, so
+// the pair always lines up the same way. While the tab bar is
+// hidden and there is no toggle either, it parks just left of the
+// right sidebar button, or in the corner when it is alone.
 function scaleButtonRightOffset({ tabBarHidden, toggleVisible, toggleRight, sidebarVisible }) {
-  if (!tabBarHidden) return 124;
+  if (!tabBarHidden) return toggleVisible ? toggleRight + 36 : 42;
   if (toggleVisible) return toggleRight + 36;
   if (sidebarVisible) return 44;
   return 6;
@@ -308,6 +319,43 @@ function clampFontScale(value) {
 // only, on top of that.
 function effectiveFontPercent(uiScale, fontScale) {
   return Math.round(clampUiScale(uiScale) * clampFontScale(fontScale) * 100);
+}
+
+// The scale actually applied. It suspends to 100% in the folded
+// (phone) layout — the extra room only exists unfolded — and for
+// views whose pointer handling assumes the rendered and layout
+// sizes match (canvas drawing views such as Excalidraw misplace
+// touches under the transform scale), per the unscaled list. The
+// user's chosen scale is kept in settings throughout, so leaving
+// the phone layout or the view brings the scale back on its own.
+function effectiveUiScale({ uiScale, phoneLayout, activeViewType, unscaledViewTypes }) {
+  const base = clampUiScale(uiScale);
+  if (base === 1) return 1;
+  if (phoneLayout) return 1;
+  if (
+    activeViewType &&
+    Array.isArray(unscaledViewTypes) &&
+    unscaledViewTypes.includes(activeViewType)
+  ) {
+    return 1;
+  }
+  return base;
+}
+
+// Parse the settings text field for the unscaled view type list:
+// comma-separated, trimmed, duplicates dropped.
+function parseViewTypeList(text) {
+  if (typeof text !== 'string') return [];
+  const seen = new Set();
+  const out = [];
+  for (const part of text.split(',')) {
+    const value = part.trim();
+    if (value && !seen.has(value)) {
+      seen.add(value);
+      out.push(value);
+    }
+  }
+  return out;
 }
 
 
@@ -457,6 +505,9 @@ class DuoOptimizePlugin extends Plugin {
     this.scalePanelTimer = null;
     this.fontBaseValues = null;
     this.uiScaleEffective = null;
+    this.activeViewType = null;
+    this.suspendedForView = null;
+    this.phoneLayout = false;
     this.buttonObserver = null;
     this.buttonScrollHidden = false;
     this.scrollerPositions = new WeakMap();
@@ -473,9 +524,22 @@ class DuoOptimizePlugin extends Plugin {
     // re-apply it when the window changes size (fold / unfold,
     // rotation). A transform leaves the window metrics themselves
     // untouched, so this cannot feed back into the core's layout.
+    // Folding also suspends the scale and unfolding restores it, via
+    // the scale context refresh.
     this.registerDomEvent(window, 'resize', () => {
+      this.refreshScaleContext();
       if (clampUiScale(this.settings.uiScale) !== 1) this.applyUiScale();
     });
+    // Suspend the scale for listed view types (Excalidraw by
+    // default) while one is active, and restore it on switching
+    // away; folding and unfolding flow through the same refresh.
+    this.registerEvent(
+      this.app.workspace.on('active-leaf-change', () => this.refreshScaleContext())
+    );
+    this.registerEvent(
+      this.app.workspace.on('layout-change', () => this.refreshScaleContext())
+    );
+    this.app.workspace.onLayoutReady(() => this.refreshScaleContext());
 
     this.addCommand({
       id: 'toggle-tap-shield',
@@ -691,10 +755,51 @@ class DuoOptimizePlugin extends Plugin {
   // also leaves every JS-visible window metric untouched, so the
   // core's own layout code stays calm. Width and height are set
   // inline with !important so the core's own sizing cannot win.
+  // Whether the app is currently in the folded (phone) layout. The
+  // display scale only applies unfolded (tablet) on mobile; on
+  // desktop there is no fold, so it never counts as a phone layout.
+  isPhoneLayout() {
+    if (!Platform.isMobile) return false;
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    return !doc.body.classList.contains('is-tablet');
+  }
+
+  // Re-read the scale context (active view type + phone layout) and
+  // re-apply when the effective scale may have changed: switching
+  // views, folding or unfolding. The chosen scale itself is never
+  // touched, so the scale comes back on its own.
+  refreshScaleContext() {
+    let type = null;
+    try {
+      const leaf = this.app.workspace.activeLeaf;
+      if (leaf && leaf.view && typeof leaf.view.getViewType === 'function') {
+        type = leaf.view.getViewType();
+      }
+    } catch (e) {
+      type = null;
+    }
+    const phone = this.isPhoneLayout();
+    if (type === this.activeViewType && phone === this.phoneLayout) {
+      this.updateScalePanel();
+      return;
+    }
+    this.activeViewType = type;
+    this.phoneLayout = phone;
+    this.applyUiScale();
+  }
+
   applyUiScale() {
     const el = this.scaleTarget();
-    const scale = clampUiScale(this.settings.uiScale);
-    this.settings.uiScale = scale;
+    const userScale = clampUiScale(this.settings.uiScale);
+    this.settings.uiScale = userScale;
+    const scale = effectiveUiScale({
+      uiScale: userScale,
+      phoneLayout: this.phoneLayout,
+      activeViewType: this.activeViewType,
+      unscaledViewTypes: this.settings.unscaledViewTypes,
+    });
+    this.suspendedForView =
+      scale !== userScale && this.activeViewType ? this.activeViewType : null;
     if (scale === 1) {
       el.style.removeProperty('transform');
       el.style.removeProperty('transform-origin');
@@ -838,6 +943,21 @@ class DuoOptimizePlugin extends Plugin {
     this.applyFontScale();
   }
 
+  // Add or remove the active view's type from the unscaled list.
+  async toggleCurrentViewUnscaled() {
+    const type = this.activeViewType;
+    if (!type) return;
+    const list = Array.isArray(this.settings.unscaledViewTypes)
+      ? this.settings.unscaledViewTypes
+      : [];
+    this.settings.unscaledViewTypes = list.includes(type)
+      ? list.filter((value) => value !== type)
+      : list.concat(type);
+    await this.saveSettings();
+    this.applyUiScale();
+    this.updateScalePanel();
+  }
+
   // Back to stock size; reachable from the command palette even when
   // the panel itself is hard to reach.
   async resetDisplayScale() {
@@ -908,6 +1028,27 @@ class DuoOptimizePlugin extends Plugin {
       this.setFontScale(Number(font.input.value) / 100);
     });
 
+    // Per-view opt-out: one tap adds the current view's type to (or
+    // removes it from) the unscaled list, no need to know its id.
+    const viewRow = doc.createElement('div');
+    viewRow.style.display = 'flex';
+    viewRow.style.justifyContent = 'space-between';
+    viewRow.style.alignItems = 'center';
+    viewRow.style.gap = '8px';
+    viewRow.style.marginBottom = '8px';
+    const viewLabel = doc.createElement('span');
+    viewLabel.style.fontSize = '11px';
+    viewLabel.style.color = 'var(--text-muted)';
+    const viewToggle = doc.createElement('button');
+    viewToggle.style.fontSize = '11px';
+    viewToggle.style.whiteSpace = 'nowrap';
+    viewToggle.addEventListener('click', async () => {
+      await this.toggleCurrentViewUnscaled();
+    });
+    viewRow.appendChild(viewLabel);
+    viewRow.appendChild(viewToggle);
+    panel.appendChild(viewRow);
+
     const foot = doc.createElement('div');
     foot.style.display = 'flex';
     foot.style.justifyContent = 'space-between';
@@ -933,6 +1074,8 @@ class DuoOptimizePlugin extends Plugin {
       uiValue: ui.value,
       fontInput: font.input,
       fontValue: font.value,
+      viewLabel,
+      viewToggle,
       eff,
     };
     this.updateScalePanel();
@@ -948,10 +1091,20 @@ class DuoOptimizePlugin extends Plugin {
     p.uiValue.textContent = `${uiPct}%`;
     p.fontInput.value = String(fontPct);
     p.fontValue.textContent = `${fontPct}%`;
+    const type = this.activeViewType;
+    p.viewLabel.textContent = type ? `View: ${type}` : 'View: —';
+    const listed =
+      Boolean(type) &&
+      Array.isArray(this.settings.unscaledViewTypes) &&
+      this.settings.unscaledViewTypes.includes(type);
+    p.viewToggle.textContent = listed ? 'Always 100%: on' : 'Always 100%: off';
+    p.viewToggle.disabled = !type;
     // Any operation on the panel counts as activity: restart the
     // auto-close countdown while the panel is open
     if (p.el.style.display !== 'none') this.armScalePanelTimer();
-    p.eff.textContent = `Text ends up at ${effectiveFontPercent(this.settings.uiScale, this.settings.fontScale)}%`;
+    p.eff.textContent = this.suspendedForView
+      ? `Scaling suspended (${this.suspendedForView})`
+      : `Text ends up at ${effectiveFontPercent(this.settings.uiScale, this.settings.fontScale)}%`;
   }
 
   toggleScalePanel() {
@@ -1527,8 +1680,23 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
         })
       );
 
+    new Setting(containerEl)
+      .setName('View types that always run at 100%')
+      .setDesc(
+        'Comma-separated view type ids (excalidraw is included by default). These views misplace touches while the display scale is on, so the scale is suspended while one of them is active and restored when you switch away. The scale is also suspended while the device is folded, and restored when unfolded. The scale panel can add the current view with one tap.'
+      )
+      .addText((text) =>
+        text
+          .setValue((this.plugin.settings.unscaledViewTypes || []).join(', '))
+          .onChange(async (value) => {
+            this.plugin.settings.unscaledViewTypes = parseViewTypeList(value);
+            await this.plugin.saveSettings();
+            this.plugin.applyUiScale();
+          })
+      );
+
     containerEl.createEl('p', {
-      text: `Diagnostics: ${this.plugin.swallowedCount} move events swallowed, ${this.plugin.layoutRepairCount} layout repairs, last check: "${this.plugin.lastLayoutCheck}". UI scale: ${Math.round(this.plugin.settings.uiScale * 100)}% (applied: ${this.plugin.uiScaleEffective === null ? 'unknown' : this.plugin.uiScaleEffective ? 'yes' : 'no'}), font scale: ${Math.round(this.plugin.settings.fontScale * 100)}% (font sizes measured: ${this.plugin.fontBaseValues ? `${Object.keys(this.plugin.fontBaseValues).length}/6` : 'n/a'}). Layout (client/rendered px): ${this.plugin.snapshotLayout()}. Reopen the settings to refresh.`,
+      text: `Diagnostics: ${this.plugin.swallowedCount} move events swallowed, ${this.plugin.layoutRepairCount} layout repairs, last check: "${this.plugin.lastLayoutCheck}". UI scale: ${Math.round(this.plugin.settings.uiScale * 100)}% (applied: ${this.plugin.uiScaleEffective === null ? 'unknown' : this.plugin.uiScaleEffective ? 'yes' : 'no'}${this.plugin.suspendedForView ? `, suspended for view: ${this.plugin.suspendedForView}` : ''}), font scale: ${Math.round(this.plugin.settings.fontScale * 100)}% (font sizes measured: ${this.plugin.fontBaseValues ? `${Object.keys(this.plugin.fontBaseValues).length}/6` : 'n/a'}). Layout (client/rendered px): ${this.plugin.snapshotLayout()}. Reopen the settings to refresh.`,
     });
   }
 }
@@ -1547,6 +1715,8 @@ module.exports.floatingButtonsVisibility = floatingButtonsVisibility;
 module.exports.floatingTopOffset = floatingTopOffset;
 module.exports.tabToggleRightOffset = tabToggleRightOffset;
 module.exports.scaleButtonRightOffset = scaleButtonRightOffset;
+module.exports.effectiveUiScale = effectiveUiScale;
+module.exports.parseViewTypeList = parseViewTypeList;
 module.exports.clampUiScale = clampUiScale;
 module.exports.clampFontScale = clampFontScale;
 module.exports.effectiveFontPercent = effectiveFontPercent;
