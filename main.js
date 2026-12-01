@@ -42,30 +42,29 @@
  *
  * 5. Display scale
  *    A floating button in the top-left opens a small panel with two
- *    sliders. The UI scale applies CSS zoom to the app container, so
- *    elements and text grow or shrink together and the layout
- *    reflows (unlike the core font size setting, which only changes
- *    text). Zooming the body instead was tried and reverted: the
- *    core's JS-driven layout measures the window, whose size the
- *    root zoom changes, and the interface swings wildly while the
- *    slider moves. Zooming the container keeps window metrics
- *    untouched and is stable; menus, modals and this plugin's own
- *    buttons and panel live outside the container, so they stay at
- *    stock size and reachable, and a "Reset display scale" command
- *    offers a way back from the command palette. The container's
- *    rendered height shrinks with the zoom, so its height is set to
- *    100dvh divided by the scale as an inline style with !important
- *    priority — measured on device, a plain stylesheet rule lost to
- *    the core's own sizing, and the inline !important form is the
- *    strongest lever a plugin has. With the layout area grown, the
- *    extra space shows content that would otherwise sit below the
- *    fold. The range focuses on shrinking (60-110%). The font scale then
- *    trims text only, on top of the UI scale: the core font size
- *    variables are measured in real pixels with a probe element and
- *    rewritten, multiplied, in a style element with !important, so
- *    the core cannot override them back. At UI 80% and font 100%,
- *    the text ends up at 80% too, and the font slider adjusts it
- *    from there.
+ *    sliders. The UI scale grows the app container's layout box to
+ *    the window size divided by the scale (plain pixels, computed in
+ *    JS, set inline with !important) and scales the rendered result
+ *    back with a transform, so elements and text grow or shrink
+ *    together and the layout reflows into the extra room — content
+ *    below the fold comes into view (unlike the core font size
+ *    setting, which only changes text). CSS zoom was tried first and
+ *    abandoned: measured on device, viewport units inside the
+ *    zoomed element resolve in zoomed units, so a height
+ *    compensation divided by the scale cancelled itself out and the
+ *    bottom gap never moved; zooming the body was worse, swinging
+ *    the core's JS-driven layout wildly. A transform changes no
+ *    JS-visible window metric, so the core stays calm; menus, modals
+ *    and this plugin's own buttons and panel live outside the
+ *    container, so they stay at stock size and reachable, and a
+ *    "Reset display scale" command offers a way back from the
+ *    command palette. The range focuses on shrinking (60-110%).
+ *    The font scale then trims text only, on top of the UI scale:
+ *    the core font size variables are measured in real pixels with a
+ *    probe element and rewritten, multiplied, in a style element
+ *    with !important, so the core cannot override them back. At UI
+ *    80% and font 100%, the text ends up at 80% too, and the font
+ *    slider adjusts it from there.
  *
  * 6. Wide notes, margins kept (always on, mobile only)
  *    Notes (editor and reading view) use the full width of a wide
@@ -122,7 +121,7 @@ const DEFAULT_SETTINGS = {
   showSidebarButtons: true,
   // Turn the core tab title bar setting off at startup
   autoOffTabTitleBar: true,
-  // Display scale: CSS zoom factor for the whole interface (1 = stock)
+  // Display scale: factor for the whole interface (1 = stock)
   uiScale: 1,
   // Font scale: text-only trim relative to the UI scale (1 = follows the UI scale)
   fontScale: 1,
@@ -456,6 +455,13 @@ class DuoOptimizePlugin extends Plugin {
     this.applyUiScale();
     this.applyFontScale();
     this.setupFloatingButtons();
+    // The scale's layout box is sized from the window in pixels, so
+    // re-apply it when the window changes size (fold / unfold,
+    // rotation). A transform leaves the window metrics themselves
+    // untouched, so this cannot feed back into the core's layout.
+    this.registerDomEvent(window, 'resize', () => {
+      if (clampUiScale(this.settings.uiScale) !== 1) this.applyUiScale();
+    });
 
     this.addCommand({
       id: 'toggle-tap-shield',
@@ -649,9 +655,9 @@ class DuoOptimizePlugin extends Plugin {
     }
   }
 
-  // --- Display scale (UI zoom + font trim) ---
+  // --- Display scale (UI transform scale + font trim) ---
 
-  // The app container: the element the UI zoom applies to, and whose
+  // The app container: the element the UI scale applies to, and whose
   // computed style carries the core font size variables for the font
   // probe. Falls back to the body when it cannot be found.
   scaleTarget() {
@@ -659,35 +665,41 @@ class DuoOptimizePlugin extends Plugin {
     return doc.querySelector('.app-container') || doc.body;
   }
 
-  // UI scale: CSS zoom on the app container scales the whole layout,
-  // text included, and reflows instead of just magnifying a bitmap.
+  // UI scale: the app container's layout box is grown to the window
+  // size divided by the scale (in plain pixels, computed here), and
+  // a transform scales the rendered result back to exactly the
+  // window size. The layout inside therefore honestly has the extra
+  // room, so views reflow and content below the fold comes into
+  // view. CSS zoom was used before and abandoned: measured on
+  // device, viewport units inside the zoomed element resolve in
+  // zoomed units, so every height compensation divided by the scale
+  // cancelled itself out and the bottom gap never moved. A transform
+  // also leaves every JS-visible window metric untouched, so the
+  // core's own layout code stays calm. Width and height are set
+  // inline with !important so the core's own sizing cannot win.
   applyUiScale() {
     const el = this.scaleTarget();
     const scale = clampUiScale(this.settings.uiScale);
     this.settings.uiScale = scale;
     if (scale === 1) {
-      el.style.removeProperty('zoom');
+      el.style.removeProperty('transform');
+      el.style.removeProperty('transform-origin');
+      el.style.removeProperty('width');
       el.style.removeProperty('height');
-      el.style.removeProperty('flex-shrink');
+      el.style.removeProperty('zoom');
       this.uiScaleEffective = null;
     } else {
-      el.style.setProperty('zoom', String(scale));
-      // Height compensation: the zoomed container renders only
-      // scale × its layout height and leaves a gap at the bottom.
-      // Grow the layout height to the full viewport height divided
-      // by the scale. Set inline with !important priority: a plain
-      // stylesheet rule measurably lost to the core's own sizing
-      // (on device the layout height stayed at the window height),
-      // and this is the strongest form a plugin can set. dvh is set
-      // after vh; where dvh is unsupported the set is ignored and
-      // the vh value stays.
-      const divisor = Math.round(scale * 1000) / 1000;
-      el.style.setProperty('height', `calc(100vh / ${divisor})`, 'important');
-      el.style.setProperty('height', `calc(100dvh / ${divisor})`, 'important');
-      el.style.setProperty('flex-shrink', '0', 'important');
+      const w = Math.round(window.innerWidth / scale);
+      const h = Math.round(window.innerHeight / scale);
+      el.style.removeProperty('zoom');
+      el.style.setProperty('width', `${w}px`, 'important');
+      el.style.setProperty('height', `${h}px`, 'important');
+      el.style.setProperty('transform-origin', '0 0');
+      el.style.setProperty('transform', `scale(${scale})`);
       // Read back what the engine made of it, for diagnostics
       try {
-        const used = parseFloat(window.getComputedStyle(el).zoom);
+        const m = /matrix\(([\d.]+)/.exec(window.getComputedStyle(el).transform || '');
+        const used = m ? parseFloat(m[1]) : NaN;
         this.uiScaleEffective = Number.isFinite(used) ? Math.abs(used - scale) < 0.01 : null;
       } catch (e) {
         this.uiScaleEffective = null;
@@ -715,7 +727,7 @@ class DuoOptimizePlugin extends Plugin {
       const leaf = doc.querySelector('.workspace-leaf.mod-active .view-content');
       const hearth = doc.querySelector('.hearth-view');
       const comp =
-        container && container.style.getPropertyPriority('height') === 'important'
+        container && container.style.getPropertyPriority('width') === 'important'
           ? 'on'
           : 'off';
       return (
@@ -733,6 +745,8 @@ class DuoOptimizePlugin extends Plugin {
     for (const target of [doc.body, doc.querySelector('.app-container')]) {
       if (!target) continue;
       target.style.removeProperty('zoom');
+      target.style.removeProperty('transform');
+      target.style.removeProperty('transform-origin');
       target.style.removeProperty('width');
       target.style.removeProperty('height');
       target.style.removeProperty('flex-shrink');
