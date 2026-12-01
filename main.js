@@ -686,6 +686,9 @@ class DuoOptimizePlugin extends Plugin {
       el.style.removeProperty('transform-origin');
       el.style.removeProperty('width');
       el.style.removeProperty('height');
+      el.style.removeProperty('max-width');
+      el.style.removeProperty('max-height');
+      el.style.removeProperty('flex-shrink');
       el.style.removeProperty('zoom');
       this.uiScaleEffective = null;
     } else {
@@ -694,6 +697,14 @@ class DuoOptimizePlugin extends Plugin {
       el.style.removeProperty('zoom');
       el.style.setProperty('width', `${w}px`, 'important');
       el.style.setProperty('height', `${h}px`, 'important');
+      // Clamp guards: measured on device, the grown width took
+      // effect but the height stayed at the window height, so
+      // something in the core's sizing caps the height alone — a
+      // max-height and/or the flex shrink of a column parent. Lift
+      // both caps so the height above can actually be used.
+      el.style.setProperty('max-width', 'none', 'important');
+      el.style.setProperty('max-height', 'none', 'important');
+      el.style.setProperty('flex-shrink', '0', 'important');
       el.style.setProperty('transform-origin', '0 0');
       el.style.setProperty('transform', `scale(${scale})`);
       // Read back what the engine made of it, for diagnostics
@@ -730,9 +741,14 @@ class DuoOptimizePlugin extends Plugin {
         container && container.style.getPropertyPriority('width') === 'important'
           ? 'on'
           : 'off';
+      const appFmt = container
+        ? `${Math.round(container.clientWidth)}x${Math.round(container.clientHeight)}/` +
+          `${Math.round(container.getBoundingClientRect().width)}x${Math.round(container.getBoundingClientRect().height)}`
+        : '-';
+      const mh = container ? window.getComputedStyle(container).maxHeight : '-';
       return (
-        `win ${Math.round(window.innerHeight)}, app ${fmt(container)}, ` +
-        `ws ${fmt(workspace)}, leaf ${fmt(leaf)}, hearth ${fmt(hearth)}, comp ${comp}`
+        `win ${Math.round(window.innerWidth)}x${Math.round(window.innerHeight)}, app ${appFmt}, ` +
+        `ws ${fmt(workspace)}, leaf ${fmt(leaf)}, hearth ${fmt(hearth)}, comp ${comp}, mh ${mh}`
       );
     } catch (e) {
       return 'unavailable';
@@ -749,6 +765,8 @@ class DuoOptimizePlugin extends Plugin {
       target.style.removeProperty('transform-origin');
       target.style.removeProperty('width');
       target.style.removeProperty('height');
+      target.style.removeProperty('max-width');
+      target.style.removeProperty('max-height');
       target.style.removeProperty('flex-shrink');
     }
   }
@@ -1485,7 +1503,7 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
       );
 
     containerEl.createEl('p', {
-      text: `Diagnostics: ${this.plugin.swallowedCount} move events swallowed, ${this.plugin.layoutRepairCount} layout repairs, last check: "${this.plugin.lastLayoutCheck}". UI scale: ${Math.round(this.plugin.settings.uiScale * 100)}% (applied: ${this.plugin.uiScaleEffective === null ? 'unknown' : this.plugin.uiScaleEffective ? 'yes' : 'no'}), font scale: ${Math.round(this.plugin.settings.fontScale * 100)}% (font sizes measured: ${this.plugin.fontBaseValues ? Object.keys(this.plugin.fontBaseValues).length : 0}/6). Layout (client/rendered px): ${this.plugin.snapshotLayout()}. Reopen the settings to refresh.`,
+      text: `Diagnostics: ${this.plugin.swallowedCount} move events swallowed, ${this.plugin.layoutRepairCount} layout repairs, last check: "${this.plugin.lastLayoutCheck}". UI scale: ${Math.round(this.plugin.settings.uiScale * 100)}% (applied: ${this.plugin.uiScaleEffective === null ? 'unknown' : this.plugin.uiScaleEffective ? 'yes' : 'no'}), font scale: ${Math.round(this.plugin.settings.fontScale * 100)}% (font sizes measured: ${this.plugin.fontBaseValues ? `${Object.keys(this.plugin.fontBaseValues).length}/6` : 'n/a'}). Layout (client/rendered px): ${this.plugin.snapshotLayout()}. Reopen the settings to refresh.`,
     });
   }
 }
