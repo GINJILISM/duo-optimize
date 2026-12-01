@@ -53,12 +53,13 @@
  *    buttons and panel live outside the container, so they stay at
  *    stock size and reachable, and a "Reset display scale" command
  *    offers a way back from the command palette. The container's
- *    rendered height shrinks with the zoom, so the style element
- *    grows its height to 100dvh divided by the scale, with
- *    !important (inline attempts lost to the core's own sizing, and
- *    a percentage height depends on a parent chain the core
- *    controls), to keep every view filling the screen down to the
- *    bottom edge. The range focuses on shrinking (60-110%). The font scale then
+ *    rendered height shrinks with the zoom, so its height is set to
+ *    100dvh divided by the scale as an inline style with !important
+ *    priority — measured on device, a plain stylesheet rule lost to
+ *    the core's own sizing, and the inline !important form is the
+ *    strongest lever a plugin has. With the layout area grown, the
+ *    extra space shows content that would otherwise sit below the
+ *    fold. The range focuses on shrinking (60-110%). The font scale then
  *    trims text only, on top of the UI scale: the core font size
  *    variables are measured in real pixels with a probe element and
  *    rewritten, multiplied, in a style element with !important, so
@@ -298,30 +299,16 @@ function effectiveFontPercent(uiScale, fontScale) {
 
 
 
-// Compose the plugin's single style element: tab bar hiding, the UI
-// scale's height compensation, the font scale (measured base sizes,
-// multiplied, with !important so the core cannot override them
-// back), and wide notes with margins kept (always on, mobile only).
-// The style element always has content, so it exists whenever the
-// plugin is loaded.
-function buildCustomCss({ hideTabBar, fontBases, fontScale, uiScale }) {
+// Compose the plugin's single style element: tab bar hiding, the
+// font scale (measured base sizes, multiplied, with !important so
+// the core cannot override them back), and wide notes with margins
+// kept (always on, mobile only). The style element always has
+// content, so it exists whenever the plugin is loaded.
+function buildCustomCss({ hideTabBar, fontBases, fontScale }) {
   const parts = [];
   if (hideTabBar) {
     parts.push(
       'body.is-tablet .workspace-tab-header-container { display: none !important; }'
-    );
-  }
-  const ui = clampUiScale(uiScale);
-  if (ui !== 1) {
-    // The zoomed container renders only ui × its layout height, so
-    // grow the layout height to the full viewport height divided by
-    // the scale. dvh (not %) keeps it independent of the parent
-    // chain, and !important wins over the core's own sizing rules
-    // and inline styles. flex-shrink is pinned so a flex parent
-    // cannot shrink the grown box back.
-    const divisor = Math.round(ui * 1000) / 1000;
-    parts.push(
-      `.app-container { height: calc(100vh / ${divisor}) !important; height: calc(100dvh / ${divisor}) !important; flex-shrink: 0 !important; }`
     );
   }
   const scale = clampFontScale(fontScale);
@@ -608,7 +595,6 @@ class DuoOptimizePlugin extends Plugin {
       hideTabBar: this.settings.hideTabBarOnTablet,
       fontBases: this.fontBaseValues || {},
       fontScale: this.settings.fontScale,
-      uiScale: this.settings.uiScale,
     });
     if (css) {
       if (!el) {
@@ -681,9 +667,24 @@ class DuoOptimizePlugin extends Plugin {
     this.settings.uiScale = scale;
     if (scale === 1) {
       el.style.removeProperty('zoom');
+      el.style.removeProperty('height');
+      el.style.removeProperty('flex-shrink');
       this.uiScaleEffective = null;
     } else {
       el.style.setProperty('zoom', String(scale));
+      // Height compensation: the zoomed container renders only
+      // scale × its layout height and leaves a gap at the bottom.
+      // Grow the layout height to the full viewport height divided
+      // by the scale. Set inline with !important priority: a plain
+      // stylesheet rule measurably lost to the core's own sizing
+      // (on device the layout height stayed at the window height),
+      // and this is the strongest form a plugin can set. dvh is set
+      // after vh; where dvh is unsupported the set is ignored and
+      // the vh value stays.
+      const divisor = Math.round(scale * 1000) / 1000;
+      el.style.setProperty('height', `calc(100vh / ${divisor})`, 'important');
+      el.style.setProperty('height', `calc(100dvh / ${divisor})`, 'important');
+      el.style.setProperty('flex-shrink', '0', 'important');
       // Read back what the engine made of it, for diagnostics
       try {
         const used = parseFloat(window.getComputedStyle(el).zoom);
@@ -692,9 +693,6 @@ class DuoOptimizePlugin extends Plugin {
         this.uiScaleEffective = null;
       }
     }
-    // The height compensation lives in the style element (see
-    // buildCustomCss); refresh it so it tracks the new scale
-    this.refreshStyle();
     this.updateScalePanel();
   }
 
@@ -716,9 +714,13 @@ class DuoOptimizePlugin extends Plugin {
       const workspace = doc.querySelector('.workspace');
       const leaf = doc.querySelector('.workspace-leaf.mod-active .view-content');
       const hearth = doc.querySelector('.hearth-view');
+      const comp =
+        container && container.style.getPropertyPriority('height') === 'important'
+          ? 'on'
+          : 'off';
       return (
         `win ${Math.round(window.innerHeight)}, app ${fmt(container)}, ` +
-        `ws ${fmt(workspace)}, leaf ${fmt(leaf)}, hearth ${fmt(hearth)}`
+        `ws ${fmt(workspace)}, leaf ${fmt(leaf)}, hearth ${fmt(hearth)}, comp ${comp}`
       );
     } catch (e) {
       return 'unavailable';
