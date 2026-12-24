@@ -156,6 +156,9 @@ test('カスタムCSS: リボンメニューのルールはプラグインの bo
   assert.ok(css.includes('min-width: 44px !important'));
   assert.ok(css.includes('opacity: 1 !important'));
   assert.ok(css.includes('.hearth-leaf-host .view-content'));
+  // プラグイン自前のストリップ内でもアイコン列を強制表示する
+  assert.ok(css.includes('#duo-optimize-ribbon-strip .side-dock-actions'));
+  assert.ok(css.includes('#duo-optimize-ribbon-strip .side-dock-ribbon-action'));
   // コアのレイアウトクラスには触らない
   assert.ok(!css.includes('is-tablet'));
   assert.ok(!css.includes('is-phone'));

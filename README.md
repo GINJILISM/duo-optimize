@@ -17,7 +17,7 @@ Install from the Obsidian Community Plugins directory (Settings -> Community plu
 ## Known limits
 
 - Canvas-based views (for example Excalidraw) convert touch positions in a way that breaks under any display scaling, so the display scale suspends itself for those view types instead of trying to correct their coordinates.
-- The ribbon menu comes back through CSS only. If a future core version removes the ribbon element itself instead of hiding it, the settings page diagnostics will say so, but the plugin cannot rebuild it.
+- The ribbon menu strip hosts the core's own ribbon element while the left drawer is closed; opening the drawer hands it back to the core and the strip goes away. If a future core version removes the ribbon object entirely, the settings page diagnostics will say so, but the plugin cannot rebuild it.
 
 ## Development
 

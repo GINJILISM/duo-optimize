@@ -45,13 +45,18 @@
  *    Since Obsidian 1.16 the app supports the iPhone Duo natively,
  *    with navigation in a vertical bar on the right — and the
  *    ribbon menu that used to sit on the left in the unfolded
- *    layout is gone. The ribbon element itself still exists in the
- *    DOM with all its icons; the core just hides it. This plugin
- *    brings it back with one CSS rule, scoped to a body class it
- *    toggles itself (setting on + mobile + unfolded), without
- *    touching the core's own layout classes, so the native
- *    interface keeps working as designed. Folded, the ribbon stays
- *    hidden: there is no room for it.
+ *    layout is gone. Verified on device: the native interface puts
+ *    no .workspace-ribbon element in the document at all (body
+ *    keeps is-phone and gains is-fold-open); the ribbon object
+ *    survives with its buttons, its element connected inside the
+ *    left drawer while the drawer is open and detached while it is
+ *    closed. So while unfolded with the drawer closed, this plugin
+ *    hosts that element in its own 44 px left strip — the original
+ *    buttons keep their handlers — and the display scale reserves
+ *    the strip's width so content shifts right instead of sliding
+ *    under it. When the drawer opens and the core takes the
+ *    element back, the strip and the reserved room go away.
+ *    Folded, the ribbon stays hidden: there is no room for it.
  *
  * Earlier versions also carried tap protection, a layout guard, a
  * hideable tab bar with floating buttons, tab title bar auto-off
@@ -91,6 +96,9 @@ const LOCAL_SETTINGS_KEY = 'duo-optimize:settings';
 const LEGACY_LOCAL_SETTINGS_KEY = 'iphone-duo-optimize:settings';
 // Body class the plugin toggles to show the ribbon menu (see buildCustomCss)
 const RIBBON_BODY_CLASS = 'duo-optimize-ribbon';
+// Width (px) of the plugin's own ribbon strip; the display scale
+// reserves this much room on the left while the strip is shown
+const RIBBON_STRIP_WIDTH = 44;
 // Shortest window side (px) at or above which the device counts as unfolded
 const UNFOLDED_MIN_DIMENSION = 600;
 
@@ -240,6 +248,12 @@ function buildCustomCss({ fontBases, fontScale }) {
   parts.push(
     `body.${RIBBON_BODY_CLASS} .workspace-ribbon { display: flex !important; flex-direction: column; visibility: visible !important; opacity: 1 !important; width: var(--ribbon-width, 44px) !important; min-width: 44px !important; max-width: 44px !important; flex: 0 0 auto !important; transform: none !important; position: relative !important; z-index: 5 !important; pointer-events: auto !important; }`,
     `body.${RIBBON_BODY_CLASS} .workspace-ribbon .side-dock-actions, body.${RIBBON_BODY_CLASS} .workspace-ribbon .side-dock-settings { display: flex !important; flex-direction: column; visibility: visible !important; opacity: 1 !important; }`,
+    // The plugin-hosted strip (native interface, where the core
+    // ribbon element is not in the document): the hosted ribbon
+    // keeps its drawer styling, which collapses or hides the
+    // action buttons, so force the whole subtree back into view.
+    `#duo-optimize-ribbon-strip .side-dock-ribbon, #duo-optimize-ribbon-strip .side-dock-actions, #duo-optimize-ribbon-strip .side-dock-settings { display: flex !important; flex-direction: column; align-items: center; visibility: visible !important; opacity: 1 !important; width: 100% !important; height: auto !important; transform: none !important; position: static !important; }`,
+    `#duo-optimize-ribbon-strip .side-dock-ribbon-action { display: flex !important; visibility: visible !important; opacity: 1 !important; }`,
     // The native interface adds view-content padding that also
     // lands inside dashboard cards hosting a plugin view (Hearth
     // leaf cards), leaving dead space inside the card and pushing
@@ -275,6 +289,8 @@ class DuoOptimizePlugin extends Plugin {
     this.buttonScrollHidden = false;
     this.scrollerPositions = new WeakMap();
     this.scrollHandler = null;
+    this.ribbonStripActive = false;
+    this.ribbonStripObserver = null;
     this.refreshStyle();
     this.updateRibbonState();
     this.applyUiScale();
@@ -287,23 +303,32 @@ class DuoOptimizePlugin extends Plugin {
     // Folding also suspends the scale and hides the ribbon;
     // unfolding restores both, via the context refresh.
     this.registerDomEvent(window, 'resize', () => {
-      this.refreshScaleContext();
       this.updateRibbonState();
+      this.refreshScaleContext();
       this.updateScaleButton();
       if (clampUiScale(this.settings.uiScale) !== 1) this.applyUiScale();
     });
     // Suspend the scale for listed view types (Excalidraw by
     // default) while one is active, and restore it on switching
     // away; folding and unfolding flow through the same refresh.
+    // Layout changes also sync the ribbon strip: opening the left
+    // drawer reconnects the ribbon host inside it, closing the
+    // drawer detaches it again.
     this.registerEvent(
-      this.app.workspace.on('active-leaf-change', () => this.refreshScaleContext())
+      this.app.workspace.on('active-leaf-change', () => {
+        this.updateRibbonState();
+        this.refreshScaleContext();
+      })
     );
     this.registerEvent(
-      this.app.workspace.on('layout-change', () => this.refreshScaleContext())
+      this.app.workspace.on('layout-change', () => {
+        this.updateRibbonState();
+        this.refreshScaleContext();
+      })
     );
     this.app.workspace.onLayoutReady(() => {
-      this.refreshScaleContext();
       this.updateRibbonState();
+      this.refreshScaleContext();
       this.updateScaleButton();
     });
 
@@ -464,31 +489,79 @@ class DuoOptimizePlugin extends Plugin {
     return null;
   }
 
+  // Room the strip takes on the left while it is shown; the
+  // display scale subtracts it so content shifts right instead of
+  // sliding under the strip.
+  ribbonStripWidth() {
+    return this.ribbonStripActive ? RIBBON_STRIP_WIDTH : 0;
+  }
+
   attachRibbonStrip(doc) {
-    if (doc.querySelector('.workspace-ribbon')) return; // core ribbon present; CSS rule handles it
+    if (doc.querySelector('.workspace-ribbon')) {
+      // Core ribbon present; the CSS rule handles it, no strip.
+      this.setRibbonStripActive(false);
+      return;
+    }
     const host = this.ribbonHostElement();
-    if (!host || host.isConnected) return;
+    if (!host || (host.isConnected && host.parentElement?.id !== 'duo-optimize-ribbon-strip')) {
+      // The core has the ribbon host connected (inside the left
+      // drawer, while it is open). Leave it there and drop any
+      // empty strip so it cannot overlay the drawer.
+      const strip = doc.getElementById('duo-optimize-ribbon-strip');
+      if (strip) strip.remove();
+      this.setRibbonStripActive(false);
+      return;
+    }
     let strip = doc.getElementById('duo-optimize-ribbon-strip');
     if (!strip) {
       strip = doc.createElement('div');
       strip.id = 'duo-optimize-ribbon-strip';
       strip.style.cssText =
-        'position:fixed;left:0;top:0;bottom:0;width:44px;z-index:999;' +
+        `position:fixed;left:0;top:0;bottom:0;width:${RIBBON_STRIP_WIDTH}px;z-index:30;` +
         'display:flex;flex-direction:column;align-items:center;' +
-        'background:var(--background-secondary);overflow-y:auto;';
+        'background:var(--background-secondary);color:var(--text-muted);' +
+        'border-right:1px solid var(--background-modifier-border);' +
+        'padding-top:calc(env(safe-area-inset-top, 0px) + 8px);overflow-y:auto;';
       doc.body.appendChild(strip);
+      // If the core takes the ribbon host back (drawer opening),
+      // the empty strip must not linger over the drawer.
+      this.ribbonStripObserver = new MutationObserver(() => {
+        if (!strip.contains(host)) {
+          strip.remove();
+          this.setRibbonStripActive(false);
+        }
+      });
+      this.ribbonStripObserver.observe(strip, { childList: true });
     }
-    strip.appendChild(host);
+    if (host.parentElement !== strip) strip.appendChild(host);
     host.style.display = 'flex';
     host.style.flexDirection = 'column';
+    host.style.alignItems = 'center';
     host.style.visibility = 'visible';
     host.style.opacity = '1';
+    host.style.width = '100%';
+    host.style.transform = 'none';
+    host.style.position = 'static';
+    this.setRibbonStripActive(true);
   }
 
   detachRibbonStrip() {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    if (this.ribbonStripObserver) {
+      this.ribbonStripObserver.disconnect();
+      this.ribbonStripObserver = null;
+    }
     const strip = doc.getElementById('duo-optimize-ribbon-strip');
     if (strip) strip.remove();
+    this.setRibbonStripActive(false);
+  }
+
+  // Track whether the strip is shown; on change, re-apply the
+  // display scale so the reserved room follows.
+  setRibbonStripActive(active) {
+    if (this.ribbonStripActive === active) return;
+    this.ribbonStripActive = active;
+    this.applyUiScale();
   }
 
   // --- Display scale (UI transform scale + font trim) ---
@@ -559,22 +632,39 @@ class DuoOptimizePlugin extends Plugin {
     });
     this.suspendedForView =
       scale !== userScale && this.activeViewType ? this.activeViewType : null;
+    // While the ribbon strip is shown, reserve its width on the
+    // left: the container shifts right by that much and its layout
+    // width shrinks to match, so content never slides under the
+    // strip, scaled or not.
+    const stripW = this.ribbonStripWidth();
+    const availW = Math.max(0, window.innerWidth - stripW);
     if (scale === 1) {
       el.style.removeProperty('transform');
       el.style.removeProperty('transform-origin');
-      el.style.removeProperty('width');
       el.style.removeProperty('height');
       el.style.removeProperty('max-width');
       el.style.removeProperty('max-height');
       el.style.removeProperty('flex-shrink');
       el.style.removeProperty('zoom');
+      if (stripW > 0) {
+        el.style.setProperty('width', `${availW}px`, 'important');
+        el.style.setProperty('margin-left', `${stripW}px`, 'important');
+      } else {
+        el.style.removeProperty('width');
+        el.style.removeProperty('margin-left');
+      }
       this.uiScaleEffective = null;
     } else {
-      const w = Math.round(window.innerWidth / scale);
+      const w = Math.round(availW / scale);
       const h = Math.round(window.innerHeight / scale);
       el.style.removeProperty('zoom');
       el.style.setProperty('width', `${w}px`, 'important');
       el.style.setProperty('height', `${h}px`, 'important');
+      if (stripW > 0) {
+        el.style.setProperty('margin-left', `${stripW}px`, 'important');
+      } else {
+        el.style.removeProperty('margin-left');
+      }
       // Clamp guards: measured on device, the grown width took
       // effect but the height stayed at the window height, so
       // something in the core's sizing caps the height alone — a
@@ -650,10 +740,17 @@ class DuoOptimizePlugin extends Plugin {
           const lr = this.app && this.app.workspace && this.app.workspace.leftRibbon;
           if (lr) {
             const host = this.ribbonHostElement();
+            const strip = doc.getElementById('duo-optimize-ribbon-strip');
+            const stripRect = strip ? strip.getBoundingClientRect() : null;
+            const hostRect = host ? host.getBoundingClientRect() : null;
+            const items = lr.ribbonItemsEl;
+            const split = this.app.workspace.leftSplit;
             lrInfo =
               `leftRibbon keys: ${Object.keys(lr).join(',')}; ` +
-              `host: ${host ? `${host.className || host.tagName} connected=${host.isConnected} children=${host.childElementCount}` : 'none'}; ` +
-              `strip: ${doc.getElementById('duo-optimize-ribbon-strip') ? 'yes' : 'no'}`;
+              `host: ${host ? `${host.className || host.tagName} connected=${host.isConnected} children=${host.childElementCount} parent=${host.parentElement ? host.parentElement.id || host.parentElement.className : 'none'} rect=${hostRect ? `${Math.round(hostRect.width)}x${Math.round(hostRect.height)}@${Math.round(hostRect.x)},${Math.round(hostRect.y)}` : '-'}` : 'none'}; ` +
+              `items: ${items ? items.childElementCount : '-'}; ` +
+              `strip: ${strip ? `${Math.round(stripRect.width)}x${Math.round(stripRect.height)}@${Math.round(stripRect.x)}` : 'no'}; ` +
+              `leftSplit collapsed: ${split ? split.collapsed : '-'}`;
           }
         } catch (e) { lrInfo = 'leftRibbon: error'; }
         return `ribbon element not found; ${lrInfo}; body: ${classes || '(none)'}`;
@@ -682,6 +779,7 @@ class DuoOptimizePlugin extends Plugin {
       target.style.removeProperty('max-width');
       target.style.removeProperty('max-height');
       target.style.removeProperty('flex-shrink');
+      target.style.removeProperty('margin-left');
     }
   }
 
