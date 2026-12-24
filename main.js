@@ -54,8 +54,9 @@
  *    hosts that element in its own 44 px left strip — the original
  *    buttons keep their handlers — and the display scale reserves
  *    the strip's width so content shifts right instead of sliding
- *    under it. When the drawer opens and the core takes the
- *    element back, the strip and the reserved room go away.
+ *    under it. The strip stays up while the drawer is open too,
+ *    unless the core takes the element back into the drawer, in
+ *    which case the strip and the reserved room go away.
  *    Folded, the ribbon stays hidden: there is no room for it.
  *
  * Earlier versions also carried tap protection, a layout guard, a
@@ -536,11 +537,13 @@ class DuoOptimizePlugin extends Plugin {
       this.setRibbonStripActive(false);
       return;
     }
-    if (this.isLeftDrawerOpen()) {
-      // The drawer is open and shows the ribbon itself. Hand the
-      // host back if we borrowed it, and drop the strip so it
-      // cannot overlay the drawer.
-      this.returnRibbonHost();
+    const inStrip = host.parentElement?.id === 'duo-optimize-ribbon-strip';
+    if (this.isLeftDrawerOpen() && !inStrip) {
+      // The drawer is open and the core has the ribbon host (it
+      // took it back, or we never borrowed it). Do not steal it
+      // out of the open drawer; drop any empty strip so it cannot
+      // overlay the drawer. If the host is already in our strip,
+      // it simply stays there while the drawer is open.
       const strip = doc.getElementById('duo-optimize-ribbon-strip');
       if (strip) strip.remove();
       this.setRibbonStripActive(false);
