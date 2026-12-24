@@ -239,7 +239,13 @@ function buildCustomCss({ fontBases, fontScale }) {
   // out, so pin the whole box back to a usable left strip.
   parts.push(
     `body.${RIBBON_BODY_CLASS} .workspace-ribbon { display: flex !important; flex-direction: column; visibility: visible !important; opacity: 1 !important; width: var(--ribbon-width, 44px) !important; min-width: 44px !important; max-width: 44px !important; flex: 0 0 auto !important; transform: none !important; position: relative !important; z-index: 5 !important; pointer-events: auto !important; }`,
-    `body.${RIBBON_BODY_CLASS} .workspace-ribbon .side-dock-actions, body.${RIBBON_BODY_CLASS} .workspace-ribbon .side-dock-settings { display: flex !important; flex-direction: column; visibility: visible !important; opacity: 1 !important; }`
+    `body.${RIBBON_BODY_CLASS} .workspace-ribbon .side-dock-actions, body.${RIBBON_BODY_CLASS} .workspace-ribbon .side-dock-settings { display: flex !important; flex-direction: column; visibility: visible !important; opacity: 1 !important; }`,
+    // The native interface adds view-content padding that also
+    // lands inside dashboard cards hosting a plugin view (Hearth
+    // leaf cards), leaving dead space inside the card and pushing
+    // the hosted view past the card edge. Cards already pad
+    // themselves, so strip the hosted chrome padding back to zero.
+    `body.${RIBBON_BODY_CLASS} .hearth-leaf-host .workspace-leaf-content, body.${RIBBON_BODY_CLASS} .hearth-leaf-host .view-content { padding: 0 !important; margin: 0 !important; }`
   );
   const scale = clampFontScale(fontScale);
   if (scale !== 1 && fontBases) {

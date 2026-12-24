@@ -155,6 +155,7 @@ test('カスタムCSS: リボンメニューのルールはプラグインの bo
   assert.ok(css.includes('display: flex !important'));
   assert.ok(css.includes('min-width: 44px !important'));
   assert.ok(css.includes('opacity: 1 !important'));
+  assert.ok(css.includes('.hearth-leaf-host .view-content'));
   // コアのレイアウトクラスには触らない
   assert.ok(!css.includes('is-tablet'));
   assert.ok(!css.includes('is-phone'));
