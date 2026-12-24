@@ -1,4 +1,6 @@
-# Duo Optimize
+# Duo, Slightly Better
+
+Formerly Duo Optimize. The plugin id is unchanged, so installs and settings carry over.
 
 Two things for using Obsidian Mobile on a foldable phone (developed and tested on an iPhone Duo) that the app itself still does not do.
 
