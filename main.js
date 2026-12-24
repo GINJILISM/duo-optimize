@@ -291,6 +291,7 @@ class DuoOptimizePlugin extends Plugin {
     this.scrollHandler = null;
     this.ribbonStripActive = false;
     this.ribbonStripObserver = null;
+    this.ribbonHostHome = null;
     this.refreshStyle();
     this.updateRibbonState();
     this.applyUiScale();
@@ -496,6 +497,34 @@ class DuoOptimizePlugin extends Plugin {
     return this.ribbonStripActive ? RIBBON_STRIP_WIDTH : 0;
   }
 
+  // Whether the left drawer is open, as far as the core reports
+  // it. The native interface may not map the drawer onto the left
+  // split perfectly; diagnostics report this value so a mismatch
+  // is visible instead of guessed at.
+  isLeftDrawerOpen() {
+    try {
+      const split = this.app.workspace.leftSplit;
+      return Boolean(split) && split.collapsed === false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Put the ribbon host back where the core had it, if we borrowed
+  // it into the strip. No-op when the core already took it back.
+  returnRibbonHost() {
+    const host = this.ribbonHostElement();
+    const home = this.ribbonHostHome;
+    if (!host || !home || !home.parent || !home.parent.isConnected) return;
+    if (host.parentElement?.id !== 'duo-optimize-ribbon-strip') return;
+    if (home.nextSibling && home.nextSibling.parentElement === home.parent) {
+      home.parent.insertBefore(host, home.nextSibling);
+    } else {
+      home.parent.appendChild(host);
+    }
+    host.removeAttribute('style');
+  }
+
   attachRibbonStrip(doc) {
     if (doc.querySelector('.workspace-ribbon')) {
       // Core ribbon present; the CSS rule handles it, no strip.
@@ -503,15 +532,24 @@ class DuoOptimizePlugin extends Plugin {
       return;
     }
     const host = this.ribbonHostElement();
-    if (!host || (host.isConnected && host.parentElement?.id !== 'duo-optimize-ribbon-strip')) {
-      // The core has the ribbon host connected (inside the left
-      // drawer, while it is open). Leave it there and drop any
-      // empty strip so it cannot overlay the drawer.
+    if (!host) {
+      this.setRibbonStripActive(false);
+      return;
+    }
+    if (this.isLeftDrawerOpen()) {
+      // The drawer is open and shows the ribbon itself. Hand the
+      // host back if we borrowed it, and drop the strip so it
+      // cannot overlay the drawer.
+      this.returnRibbonHost();
       const strip = doc.getElementById('duo-optimize-ribbon-strip');
       if (strip) strip.remove();
       this.setRibbonStripActive(false);
       return;
     }
+    // Drawer closed: borrow the ribbon host into our strip. It may
+    // be detached, or still connected inside the closed drawer
+    // (off-canvas); either way, remember its home so it can be
+    // returned when the drawer opens.
     let strip = doc.getElementById('duo-optimize-ribbon-strip');
     if (!strip) {
       strip = doc.createElement('div');
@@ -533,7 +571,15 @@ class DuoOptimizePlugin extends Plugin {
       });
       this.ribbonStripObserver.observe(strip, { childList: true });
     }
-    if (host.parentElement !== strip) strip.appendChild(host);
+    if (host.parentElement !== strip) {
+      if (host.parentElement) {
+        this.ribbonHostHome = {
+          parent: host.parentElement,
+          nextSibling: host.nextSibling,
+        };
+      }
+      strip.appendChild(host);
+    }
     host.style.display = 'flex';
     host.style.flexDirection = 'column';
     host.style.alignItems = 'center';
@@ -547,6 +593,7 @@ class DuoOptimizePlugin extends Plugin {
 
   detachRibbonStrip() {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    this.returnRibbonHost();
     if (this.ribbonStripObserver) {
       this.ribbonStripObserver.disconnect();
       this.ribbonStripObserver = null;
@@ -745,12 +792,16 @@ class DuoOptimizePlugin extends Plugin {
             const hostRect = host ? host.getBoundingClientRect() : null;
             const items = lr.ribbonItemsEl;
             const split = this.app.workspace.leftSplit;
+            const lrItems = lr.items;
+            const itemsInfo = Array.isArray(lrItems)
+              ? `array(${lrItems.length})${lrItems[0] ? ` keys:${Object.keys(lrItems[0]).join(',')}` : ''}`
+              : typeof lrItems;
             lrInfo =
               `leftRibbon keys: ${Object.keys(lr).join(',')}; ` +
               `host: ${host ? `${host.className || host.tagName} connected=${host.isConnected} children=${host.childElementCount} parent=${host.parentElement ? host.parentElement.id || host.parentElement.className : 'none'} rect=${hostRect ? `${Math.round(hostRect.width)}x${Math.round(hostRect.height)}@${Math.round(hostRect.x)},${Math.round(hostRect.y)}` : '-'}` : 'none'}; ` +
-              `items: ${items ? items.childElementCount : '-'}; ` +
+              `itemsEl children: ${items ? items.childElementCount : '-'}; items: ${itemsInfo}; ` +
               `strip: ${strip ? `${Math.round(stripRect.width)}x${Math.round(stripRect.height)}@${Math.round(stripRect.x)}` : 'no'}; ` +
-              `leftSplit collapsed: ${split ? split.collapsed : '-'}`;
+              `drawerOpen: ${this.isLeftDrawerOpen()}; leftSplit collapsed: ${split ? split.collapsed : '-'}`;
           }
         } catch (e) { lrInfo = 'leftRibbon: error'; }
         return `ribbon element not found; ${lrInfo}; body: ${classes || '(none)'}`;
