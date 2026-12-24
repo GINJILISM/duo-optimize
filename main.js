@@ -293,6 +293,9 @@ class DuoOptimizePlugin extends Plugin {
     this.ribbonStripActive = false;
     this.ribbonStripObserver = null;
     this.ribbonHostHome = null;
+    this.diagLog = [];
+    this.mainDiag = 'not captured yet';
+    this.lastDiagState = '';
     this.refreshStyle();
     this.updateRibbonState();
     this.applyUiScale();
@@ -318,14 +321,18 @@ class DuoOptimizePlugin extends Plugin {
     // drawer detaches it again.
     this.registerEvent(
       this.app.workspace.on('active-leaf-change', () => {
+        this.logDiagState('leaf');
         this.updateRibbonState();
         this.refreshScaleContext();
+        this.captureMainDiagnostics();
       })
     );
     this.registerEvent(
       this.app.workspace.on('layout-change', () => {
+        this.logDiagState('layout');
         this.updateRibbonState();
         this.refreshScaleContext();
+        this.captureMainDiagnostics();
       })
     );
     this.app.workspace.onLayoutReady(() => {
@@ -524,6 +531,7 @@ class DuoOptimizePlugin extends Plugin {
       home.parent.appendChild(host);
     }
     host.removeAttribute('style');
+    this.logDiag('returned ribbon host to drawer');
   }
 
   attachRibbonStrip(doc) {
@@ -568,6 +576,7 @@ class DuoOptimizePlugin extends Plugin {
       // the empty strip must not linger over the drawer.
       this.ribbonStripObserver = new MutationObserver(() => {
         if (!strip.contains(host)) {
+          this.logDiag('core took ribbon host back; strip removed');
           strip.remove();
           this.setRibbonStripActive(false);
         }
@@ -581,6 +590,7 @@ class DuoOptimizePlugin extends Plugin {
           nextSibling: host.nextSibling,
         };
       }
+      this.logDiag(`borrowed ribbon host from ${this.ribbonHostHome ? this.ribbonHostHome.parent.className : 'detached'}`);
       strip.appendChild(host);
     }
     host.style.display = 'flex';
@@ -735,6 +745,7 @@ class DuoOptimizePlugin extends Plugin {
       }
     }
     this.updateScalePanel();
+    requestAnimationFrame(() => this.captureMainDiagnostics());
   }
 
   // Measure which element in the height chain comes up short under
@@ -771,6 +782,71 @@ class DuoOptimizePlugin extends Plugin {
     } catch (e) {
       return 'unavailable';
     }
+  }
+
+  // Short event log for the settings diagnostics: ribbon strip
+  // decisions and drawer/host state changes, so a broken layout
+  // after switching drawer views can be traced from a screenshot.
+  logDiag(msg) {
+    const t = new Date();
+    const stamp = `${String(t.getMinutes()).padStart(2, '0')}:${String(t.getSeconds()).padStart(2, '0')}`;
+    this.diagLog.push(`${stamp} ${msg}`);
+    if (this.diagLog.length > 14) this.diagLog.splice(0, this.diagLog.length - 14);
+  }
+
+  logDiagState(tag) {
+    try {
+      const host = this.ribbonHostElement();
+      const parent = host && host.parentElement
+        ? host.parentElement.id || host.parentElement.className
+        : 'none';
+      const state = `drawer=${this.isLeftDrawerOpen() ? 'open' : 'closed'} hostParent=${parent} strip=${this.ribbonStripActive ? 'on' : 'off'}`;
+      if (state !== this.lastDiagState) {
+        this.lastDiagState = state;
+        this.logDiag(`${tag}: ${state}`);
+      }
+    } catch (e) { /* diagnostics only */ }
+  }
+
+  // Measurements from the main window, cached because the settings
+  // sheet lives in its own document where the main UI does not
+  // exist. Right edges and right paddings along the chain from the
+  // app container to the Hearth cards, plus fixed elements parked
+  // at the right edge (the floating navigation bar), so a content
+  // edge that sets back from the bar can be pinned to one element.
+  captureMainDiagnostics() {
+    try {
+      const doc = document;
+      const container = doc.querySelector('.app-container');
+      if (!container) return;
+      const right = (el) => (el ? Math.round(el.getBoundingClientRect().right) : '-');
+      const padR = (el) => (el ? window.getComputedStyle(el).paddingRight : '-');
+      const workspace = doc.querySelector('.workspace');
+      const leaf = doc.querySelector('.workspace-leaf.mod-active .view-content');
+      const hearth = doc.querySelector('.hearth-view');
+      const grid = doc.querySelector('.hearth-grid');
+      let cardRight = '-';
+      const cards = doc.querySelectorAll('.hearth-card');
+      if (cards.length) {
+        cardRight = Math.round(Math.max(...Array.from(cards).map((c) => c.getBoundingClientRect().right)));
+      }
+      const fixedRight = [];
+      for (const el of doc.body.children) {
+        const cs = window.getComputedStyle(el);
+        if (cs.position !== 'fixed' && cs.position !== 'absolute') continue;
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.width < 160 && r.right > window.innerWidth - 12) {
+          fixedRight.push(`${el.id || el.className} ${Math.round(r.left)}-${Math.round(r.right)}`);
+        }
+      }
+      this.mainDiag =
+        `win ${window.innerWidth}x${window.innerHeight} scale ${Math.round(clampUiScale(this.settings.uiScale) * 100)}% strip ${this.ribbonStripWidth()} ` +
+        `app right=${right(container)} clientW=${container.clientWidth} padR=${padR(container)} ` +
+        `ws right=${right(workspace)} padR=${padR(workspace)} ` +
+        `leaf right=${right(leaf)} padR=${padR(leaf)} ` +
+        `hearth right=${right(hearth)} grid right=${right(grid)} clientW=${grid ? grid.clientWidth : '-'} cardRight=${cardRight} ` +
+        `fixedRight=[${fixedRight.join('; ')}]`;
+    } catch (e) { /* diagnostics only */ }
   }
 
   // Ribbon diagnostics for the settings page: whether the ribbon
@@ -1340,7 +1416,7 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
       );
 
     containerEl.createEl('p', {
-      text: `Diagnostics: ${this.plugin.snapshotRibbon()}. UI scale: ${Math.round(this.plugin.settings.uiScale * 100)}% (applied: ${this.plugin.uiScaleEffective === null ? 'unknown' : this.plugin.uiScaleEffective ? 'yes' : 'no'}${this.plugin.suspendedForView ? `, suspended for view: ${this.plugin.suspendedForView}` : ''}), font scale: ${Math.round(this.plugin.settings.fontScale * 100)}% (font sizes measured: ${this.plugin.fontBaseValues ? `${Object.keys(this.plugin.fontBaseValues).length}/6` : 'n/a'}). Layout (client/rendered px): ${this.plugin.snapshotLayout()}. Reopen the settings to refresh.`,
+      text: `Diagnostics: ${this.plugin.snapshotRibbon()}. UI scale: ${Math.round(this.plugin.settings.uiScale * 100)}% (applied: ${this.plugin.uiScaleEffective === null ? 'unknown' : this.plugin.uiScaleEffective ? 'yes' : 'no'}${this.plugin.suspendedForView ? `, suspended for view: ${this.plugin.suspendedForView}` : ''}), font scale: ${Math.round(this.plugin.settings.fontScale * 100)}% (font sizes measured: ${this.plugin.fontBaseValues ? `${Object.keys(this.plugin.fontBaseValues).length}/6` : 'n/a'}). Main window: ${this.plugin.mainDiag}. Log: ${this.plugin.diagLog.join(' | ') || '(empty)'}. Reopen the settings to refresh.`,
     });
   }
 }
