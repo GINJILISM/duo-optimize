@@ -3,12 +3,9 @@
 const assert = require('assert');
 const {
   resolveSettings,
-  shouldAutoOffTitleBar,
+  pruneSettings,
+  isUnfoldedSize,
   scrollButtonAction,
-  floatingButtonsVisibility,
-  floatingTopOffset,
-  tabToggleRightOffset,
-  scaleButtonRightOffset,
   effectiveUiScale,
   parseViewTypeList,
   clampUiScale,
@@ -16,6 +13,7 @@ const {
   effectiveFontPercent,
   buildCustomCss,
   DEFAULT_SETTINGS,
+  RIBBON_BODY_CLASS,
 } = require('../main.js');
 
 let passed = 0;
@@ -26,13 +24,13 @@ function test(name, fn) {
 }
 
 test('端末ローカルの値があればそれが優先される', () => {
-  const s = resolveSettings({ threshold: 50 }, { threshold: 99 });
-  assert.strictEqual(s.threshold, 50);
+  const s = resolveSettings({ uiScale: 0.8 }, { uiScale: 0.9 });
+  assert.strictEqual(s.uiScale, 0.8);
 });
 
 test('ローカルが無ければ旧 data.json の値を引き継ぐ', () => {
-  const s = resolveSettings(null, { threshold: 99 });
-  assert.strictEqual(s.threshold, 99);
+  const s = resolveSettings(null, { uiScale: 0.9 });
+  assert.strictEqual(s.uiScale, 0.9);
 });
 
 test('どちらも無ければ既定値になる', () => {
@@ -41,34 +39,28 @@ test('どちらも無ければ既定値になる', () => {
 });
 
 test('足りないキーは既定値で補われる', () => {
-  const s = resolveSettings({ threshold: 50 }, null);
-  assert.strictEqual(s.enabled, DEFAULT_SETTINGS.enabled);
-  assert.strictEqual(s.hideTabBarOnTablet, false);
-  assert.strictEqual(s.layoutGuard, true);
+  const s = resolveSettings({ uiScale: 0.8 }, null);
+  assert.strictEqual(s.showRibbon, true);
+  assert.strictEqual(s.showScaleButton, true);
+  assert.strictEqual(s.fontScale, 1);
 });
 
-test('タブタイトルバーの自動オフは、有効かつモバイルかつ現在オンのときだけ働く', () => {
-  assert.strictEqual(
-    shouldAutoOffTitleBar({ enabled: true, isMobile: true, current: true }),
-    true
+test('旧バージョンの設定キーは取り除かれる', () => {
+  const s = pruneSettings(
+    resolveSettings(
+      { uiScale: 0.8, enabled: true, threshold: 36, layoutGuard: true, hideTabBarOnTablet: true },
+      null
+    )
   );
-  assert.strictEqual(
-    shouldAutoOffTitleBar({ enabled: false, isMobile: true, current: true }),
-    false
-  );
-  assert.strictEqual(
-    shouldAutoOffTitleBar({ enabled: true, isMobile: false, current: true }),
-    false
-  );
-  assert.strictEqual(
-    shouldAutoOffTitleBar({ enabled: true, isMobile: true, current: false }),
-    false
-  );
-  // 現在値が読めないときは触らない
-  assert.strictEqual(
-    shouldAutoOffTitleBar({ enabled: true, isMobile: true, current: undefined }),
-    false
-  );
+  assert.deepStrictEqual(Object.keys(s).sort(), Object.keys(DEFAULT_SETTINGS).sort());
+  assert.strictEqual(s.uiScale, 0.8);
+});
+
+test('開いた状態の判定は短辺 600px 以上', () => {
+  assert.strictEqual(isUnfoldedSize(320), false);
+  assert.strictEqual(isUnfoldedSize(599), false);
+  assert.strictEqual(isUnfoldedSize(600), true);
+  assert.strictEqual(isUnfoldedSize(669), true);
 });
 
 test('スクロールでボタンを出し隠しする判定', () => {
@@ -85,86 +77,6 @@ test('スクロールでボタンを出し隠しする判定', () => {
   // 微小な動きでは変えない
   assert.strictEqual(scrollButtonAction(100, 101), 'keep');
   assert.strictEqual(scrollButtonAction(100, 99), 'keep');
-});
-
-test('フローティングボタンの出し分け', () => {
-  // タブレット表示でタブバーが出ている間は、切替ボタンとスケールボタンだけ
-  assert.deepStrictEqual(
-    floatingButtonsVisibility({ isTablet: true, tabBarHidden: false, showToggle: true, showSidebar: true, showScale: true }),
-    { toggle: true, left: false, right: false, scale: true }
-  );
-  // タブバーを隠したら、サイドバーの代替ボタンも出る
-  assert.deepStrictEqual(
-    floatingButtonsVisibility({ isTablet: true, tabBarHidden: true, showToggle: true, showSidebar: true, showScale: true }),
-    { toggle: true, left: true, right: true, scale: true }
-  );
-  // フォーン表示では何も出ない
-  assert.deepStrictEqual(
-    floatingButtonsVisibility({ isTablet: false, tabBarHidden: true, showToggle: true, showSidebar: true, showScale: true }),
-    { toggle: false, left: false, right: false, scale: false }
-  );
-  // 設定で切替ボタンを消したら、サイドバーだけ残る
-  assert.deepStrictEqual(
-    floatingButtonsVisibility({ isTablet: true, tabBarHidden: true, showToggle: false, showSidebar: true, showScale: true }),
-    { toggle: false, left: true, right: true, scale: true }
-  );
-  // サイドバーの代替ボタンを消す設定も効く
-  assert.deepStrictEqual(
-    floatingButtonsVisibility({ isTablet: true, tabBarHidden: true, showToggle: true, showSidebar: false, showScale: true }),
-    { toggle: true, left: false, right: false, scale: true }
-  );
-  // スケールボタンを消す設定も効く
-  assert.deepStrictEqual(
-    floatingButtonsVisibility({ isTablet: true, tabBarHidden: true, showToggle: true, showSidebar: true, showScale: false }),
-    { toggle: true, left: true, right: true, scale: false }
-  );
-});
-
-test('フローティングボタンの上端オフセット', () => {
-  // タブバーが出ている間はその下
-  assert.strictEqual(floatingTopOffset({ tabBarHidden: false, titleBarOff: true }), 46);
-  assert.strictEqual(floatingTopOffset({ tabBarHidden: false, titleBarOff: false }), 46);
-  // 隠して、タイトルバーもオフなら隅
-  assert.strictEqual(floatingTopOffset({ tabBarHidden: true, titleBarOff: true }), 6);
-  // 隠しても、タイトルバーがオンならその下
-  assert.strictEqual(floatingTopOffset({ tabBarHidden: true, titleBarOff: false }), 46);
-});
-
-test('切替ボタンの右端オフセットは、サイドバーボタンと並ぶときだけ内側にずれる', () => {
-  assert.strictEqual(tabToggleRightOffset({ tabBarHidden: true, sidebarButtons: true }), 44);
-  assert.strictEqual(tabToggleRightOffset({ tabBarHidden: true, sidebarButtons: false }), 6);
-  assert.strictEqual(tabToggleRightOffset({ tabBarHidden: false, sidebarButtons: true }), 6);
-});
-
-test('スケールボタンの右端オフセット: 切替ボタンと横並び、非表示中も同じ列', () => {
-  // タブバー表示中も、タブ切替ボタン（右オフセット+36）の左隣に並べる
-  assert.strictEqual(
-    scaleButtonRightOffset({ tabBarHidden: false, toggleVisible: true, toggleRight: 6, sidebarVisible: false }),
-    42
-  );
-  // 切替ボタンが無くても同じ位置（42）に置く
-  assert.strictEqual(
-    scaleButtonRightOffset({ tabBarHidden: false, toggleVisible: false, toggleRight: 6, sidebarVisible: false }),
-    42
-  );
-  // タブバー非表示中は、タブ切替ボタン（右オフセット+36）の左隣
-  assert.strictEqual(
-    scaleButtonRightOffset({ tabBarHidden: true, toggleVisible: true, toggleRight: 44, sidebarVisible: true }),
-    80
-  );
-  assert.strictEqual(
-    scaleButtonRightOffset({ tabBarHidden: true, toggleVisible: true, toggleRight: 6, sidebarVisible: false }),
-    42
-  );
-  // 切替ボタンが無ければ右サイドバーボタンの左隣、どちらも無ければ隅
-  assert.strictEqual(
-    scaleButtonRightOffset({ tabBarHidden: true, toggleVisible: false, toggleRight: 6, sidebarVisible: true }),
-    44
-  );
-  assert.strictEqual(
-    scaleButtonRightOffset({ tabBarHidden: true, toggleVisible: false, toggleRight: 6, sidebarVisible: false }),
-    6
-  );
 });
 
 test('実効スケール: 折りたたみ中と対象ビューでは 100% に止まり、それ以外は選択値どおり', () => {
@@ -190,13 +102,8 @@ test('ビュータイプ一覧のパース: カンマ区切り、前後の空白
   assert.deepStrictEqual(parseViewTypeList(null), []);
 });
 
-test('サイドバーの代替ボタンは既定でオン', () => {
-  assert.strictEqual(DEFAULT_SETTINGS.showSidebarButtons, true);
-});
-
-test('新しい既定値: 自動オフはオン、切替ボタンはオン', () => {
-  assert.strictEqual(DEFAULT_SETTINGS.autoOffTabTitleBar, true);
-  assert.strictEqual(DEFAULT_SETTINGS.showTabToggleButton, true);
+test('リボンメニューは既定でオン', () => {
+  assert.strictEqual(DEFAULT_SETTINGS.showRibbon, true);
 });
 
 test('表示スケールの既定値: どちらも等倍、ボタンはオン', () => {
@@ -242,17 +149,17 @@ test('スケール救済のリセットマーカーは既定で空', () => {
   assert.strictEqual(DEFAULT_SETTINGS.scaleResetFor, '');
 });
 
-test('カスタムCSS: タブバー非表示のルール', () => {
-  const css = buildCustomCss({ hideTabBar: true, fontBases: {}, fontScale: 1 });
-  assert.ok(css.includes('.workspace-tab-header-container'));
-  assert.ok(css.includes('display: none !important'));
-  const off = buildCustomCss({ hideTabBar: false, fontBases: {}, fontScale: 1 });
-  assert.ok(!off.includes('.workspace-tab-header-container'));
+test('カスタムCSS: リボンメニューのルールはプラグインの body クラス限定', () => {
+  const css = buildCustomCss({ fontBases: {}, fontScale: 1 });
+  assert.ok(css.includes(`body.${RIBBON_BODY_CLASS} .workspace-ribbon`));
+  assert.ok(css.includes('display: flex !important'));
+  // コアのレイアウトクラスには触らない
+  assert.ok(!css.includes('is-tablet'));
+  assert.ok(!css.includes('is-phone'));
 });
 
 test('カスタムCSS: フォントスケールは実測ベースを倍率で書き直す', () => {
   const css = buildCustomCss({
-    hideTabBar: false,
     fontBases: { '--font-ui-medium': 15, '--font-text-size': 16 },
     fontScale: 1.2,
   });
@@ -260,14 +167,12 @@ test('カスタムCSS: フォントスケールは実測ベースを倍率で書
   assert.ok(css.includes('--font-text-size: 19.2px !important;'));
   // 等倍ならフォントの上書きは出さない
   const none = buildCustomCss({
-    hideTabBar: false,
     fontBases: { '--font-ui-medium': 15 },
     fontScale: 1,
   });
   assert.ok(!none.includes('--font-ui-medium'));
   // ベースが無い変数は出さない
   const partial = buildCustomCss({
-    hideTabBar: false,
     fontBases: { '--font-ui-medium': 15 },
     fontScale: 0.9,
   });
@@ -275,18 +180,13 @@ test('カスタムCSS: フォントスケールは実測ベースを倍率で書
   assert.ok(!partial.includes('--font-text-size'));
 });
 
-test('カスタムCSS: ノート幅拡張（マージン維持）は常時入り、モバイル限定', () => {
-  const css = buildCustomCss({ hideTabBar: false, fontBases: {}, fontScale: 1 });
-  assert.ok(css.includes('body.is-mobile .app-container { --file-line-width: 100%; }'));
-  assert.ok(css.includes('.markdown-preview-sizer'));
-  assert.ok(css.includes('.cm-sizer'));
-  assert.ok(css.includes('max-width: none !important'));
-  // マージン変数には触らない（元の余白を維持する）
-  assert.ok(!css.includes('--file-margins'));
-});
-
-test('カスタムCSS: 高さ補正はスタイル要素には入れない（インライン !important で行う）', () => {
-  const css = buildCustomCss({ hideTabBar: false, fontBases: {}, fontScale: 1 });
+test('カスタムCSS: 旧機能のルールは入らない', () => {
+  const css = buildCustomCss({ fontBases: {}, fontScale: 1 });
+  // タブバー非表示・ノート幅拡張は 0.12.0 で削除
+  assert.ok(!css.includes('.workspace-tab-header-container'));
+  assert.ok(!css.includes('--file-line-width'));
+  assert.ok(!css.includes('.markdown-preview-sizer'));
+  // 高さ補正はスタイル要素には入れない（インライン !important で行う）
   assert.ok(!css.includes('100dvh'));
   assert.ok(!css.includes('.app-container { height'));
 });
