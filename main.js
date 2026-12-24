@@ -50,14 +50,13 @@
  *    keeps is-phone and gains is-fold-open); the ribbon object
  *    survives with its buttons, its element connected inside the
  *    left drawer while the drawer is open and detached while it is
- *    closed. So while unfolded with the drawer closed, this plugin
- *    hosts that element in its own 44 px left strip — the original
- *    buttons keep their handlers — and the display scale reserves
- *    the strip's width so content shifts right instead of sliding
- *    under it. The strip stays up while the drawer is open too,
- *    unless the core takes the element back into the drawer, in
- *    which case the strip and the reserved room go away.
- *    Folded, the ribbon stays hidden: there is no room for it.
+ *    closed. So while unfolded, this plugin shows its own 44 px
+ *    left strip of buttons built from the core's ribbon items
+ *    (icon, title, callback), and the display scale reserves the
+ *    strip's width so content shifts right instead of sliding
+ *    under it. The strip stays up whether the drawer is open or
+ *    closed, and never touches the core's drawer DOM. Folded, the
+ *    ribbon stays hidden: there is no room for it.
  *
  * Earlier versions also carried tap protection, a layout guard, a
  * hideable tab bar with floating buttons, tab title bar auto-off
@@ -249,12 +248,6 @@ function buildCustomCss({ fontBases, fontScale }) {
   parts.push(
     `body.${RIBBON_BODY_CLASS} .workspace-ribbon { display: flex !important; flex-direction: column; visibility: visible !important; opacity: 1 !important; width: var(--ribbon-width, 44px) !important; min-width: 44px !important; max-width: 44px !important; flex: 0 0 auto !important; transform: none !important; position: relative !important; z-index: 5 !important; pointer-events: auto !important; }`,
     `body.${RIBBON_BODY_CLASS} .workspace-ribbon .side-dock-actions, body.${RIBBON_BODY_CLASS} .workspace-ribbon .side-dock-settings { display: flex !important; flex-direction: column; visibility: visible !important; opacity: 1 !important; }`,
-    // The plugin-hosted strip (native interface, where the core
-    // ribbon element is not in the document): the hosted ribbon
-    // keeps its drawer styling, which collapses or hides the
-    // action buttons, so force the whole subtree back into view.
-    `#duo-optimize-ribbon-strip .side-dock-ribbon, #duo-optimize-ribbon-strip .side-dock-actions, #duo-optimize-ribbon-strip .side-dock-settings { display: flex !important; flex-direction: column; align-items: center; visibility: visible !important; opacity: 1 !important; width: 100% !important; height: auto !important; transform: none !important; position: static !important; }`,
-    `#duo-optimize-ribbon-strip .side-dock-ribbon-action { display: flex !important; visibility: visible !important; opacity: 1 !important; }`,
     // The native interface adds view-content padding that also
     // lands inside dashboard cards hosting a plugin view (Hearth
     // leaf cards), leaving dead space inside the card and pushing
@@ -291,8 +284,7 @@ class DuoOptimizePlugin extends Plugin {
     this.scrollerPositions = new WeakMap();
     this.scrollHandler = null;
     this.ribbonStripActive = false;
-    this.ribbonStripObserver = null;
-    this.ribbonHostHome = null;
+    this.ribbonStripSignature = '';
     this.diagLog = [];
     this.mainDiag = 'not captured yet';
     this.lastDiagState = '';
@@ -374,7 +366,7 @@ class DuoOptimizePlugin extends Plugin {
   }
 
   onunload() {
-    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const doc = document; // main window only; the settings sheet is a separate document and must never be scaled or styled
     doc.body.classList.remove(RIBBON_BODY_CLASS);
     this.detachRibbonStrip();
     this.removeStyle();
@@ -435,7 +427,7 @@ class DuoOptimizePlugin extends Plugin {
   // One style element carries every CSS-level feature (ribbon menu,
   // font scale), composed by buildCustomCss().
   refreshStyle() {
-    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const doc = document; // main window only; the settings sheet is a separate document and must never be scaled or styled
     let el = doc.getElementById('duo-optimize-style');
     const css = buildCustomCss({
       fontBases: this.fontBaseValues || {},
@@ -454,7 +446,7 @@ class DuoOptimizePlugin extends Plugin {
   }
 
   removeStyle() {
-    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const doc = document; // main window only; the settings sheet is a separate document and must never be scaled or styled
     const el = doc.getElementById('duo-optimize-style');
     if (el) el.remove();
   }
@@ -472,7 +464,7 @@ class DuoOptimizePlugin extends Plugin {
   // toggling the body class the ribbon CSS rule is scoped to. The
   // core's own layout classes are never touched.
   updateRibbonState() {
-    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const doc = document; // main window only; the settings sheet is a separate document and must never be scaled or styled
     const show = Boolean(this.settings.showRibbon) && this.isUnfolded();
     doc.body.classList.toggle(RIBBON_BODY_CLASS, show);
     if (show) this.attachRibbonStrip(doc);
@@ -518,20 +510,23 @@ class DuoOptimizePlugin extends Plugin {
     }
   }
 
-  // Put the ribbon host back where the core had it, if we borrowed
-  // it into the strip. No-op when the core already took it back.
-  returnRibbonHost() {
-    const host = this.ribbonHostElement();
-    const home = this.ribbonHostHome;
-    if (!host || !home || !home.parent || !home.parent.isConnected) return;
-    if (host.parentElement?.id !== 'duo-optimize-ribbon-strip') return;
-    if (home.nextSibling && home.nextSibling.parentElement === home.parent) {
-      home.parent.insertBefore(host, home.nextSibling);
-    } else {
-      home.parent.appendChild(host);
-    }
-    host.removeAttribute('style');
-    this.logDiag('returned ribbon host to drawer');
+  // The strip carries our own buttons, built from the core's
+  // ribbon items (id, icon, title, callback, hidden — verified on
+  // device). An earlier version borrowed the core's ribbon element
+  // into the strip instead; that broke drawer view switching,
+  // because the core took its element back mid-switch and the
+  // reserved room shifted under its layout. Own buttons never
+  // touch the core's drawer DOM, so switching views cannot be
+  // disturbed, and the strip stays up whether the drawer is open
+  // or closed.
+  ribbonItems() {
+    try {
+      const lr = this.app && this.app.workspace && this.app.workspace.leftRibbon;
+      if (lr && Array.isArray(lr.items)) {
+        return lr.items.filter((item) => item && !item.hidden && item.icon);
+      }
+    } catch (e) { /* fall through */ }
+    return null;
   }
 
   attachRibbonStrip(doc) {
@@ -540,79 +535,63 @@ class DuoOptimizePlugin extends Plugin {
       this.setRibbonStripActive(false);
       return;
     }
-    const host = this.ribbonHostElement();
-    if (!host) {
+    const items = this.ribbonItems();
+    if (!items || items.length === 0) {
+      this.logDiag('no ribbon items; strip not shown');
       this.setRibbonStripActive(false);
       return;
     }
-    const inStrip = host.parentElement?.id === 'duo-optimize-ribbon-strip';
-    if (this.isLeftDrawerOpen() && !inStrip) {
-      // The drawer is open and the core has the ribbon host (it
-      // took it back, or we never borrowed it). Do not steal it
-      // out of the open drawer; drop any empty strip so it cannot
-      // overlay the drawer. If the host is already in our strip,
-      // it simply stays there while the drawer is open.
-      const strip = doc.getElementById('duo-optimize-ribbon-strip');
-      if (strip) strip.remove();
-      this.setRibbonStripActive(false);
-      return;
-    }
-    // Drawer closed: borrow the ribbon host into our strip. It may
-    // be detached, or still connected inside the closed drawer
-    // (off-canvas); either way, remember its home so it can be
-    // returned when the drawer opens.
     let strip = doc.getElementById('duo-optimize-ribbon-strip');
     if (!strip) {
       strip = doc.createElement('div');
       strip.id = 'duo-optimize-ribbon-strip';
       strip.style.cssText =
         `position:fixed;left:0;top:0;bottom:0;width:${RIBBON_STRIP_WIDTH}px;z-index:30;` +
-        'display:flex;flex-direction:column;align-items:center;' +
+        'display:flex;flex-direction:column;align-items:center;gap:2px;' +
         'background:var(--background-secondary);color:var(--text-muted);' +
         'border-right:1px solid var(--background-modifier-border);' +
-        'padding-top:calc(env(safe-area-inset-top, 0px) + 8px);overflow-y:auto;';
+        'padding-top:calc(env(safe-area-inset-top, 0px) + 8px);' +
+        'padding-bottom:calc(env(safe-area-inset-bottom, 0px) + 8px);overflow-y:auto;';
       doc.body.appendChild(strip);
-      // If the core takes the ribbon host back (drawer opening),
-      // the empty strip must not linger over the drawer.
-      this.ribbonStripObserver = new MutationObserver(() => {
-        if (!strip.contains(host)) {
-          this.logDiag('core took ribbon host back; strip removed');
-          strip.remove();
-          this.setRibbonStripActive(false);
-        }
-      });
-      this.ribbonStripObserver.observe(strip, { childList: true });
+      this.ribbonStripSignature = '';
     }
-    if (host.parentElement !== strip) {
-      if (host.parentElement) {
-        this.ribbonHostHome = {
-          parent: host.parentElement,
-          nextSibling: host.nextSibling,
-        };
+    // Rebuild only when the item set changes (plugins loading,
+    // items hidden or shown), not on every layout change.
+    const signature = items.map((item) => item.id || item.icon).join(',');
+    if (signature !== this.ribbonStripSignature) {
+      this.ribbonStripSignature = signature;
+      strip.empty();
+      for (const item of items) {
+        const btn = doc.createElement('button');
+        btn.className = 'duo-optimize-ribbon-button';
+        btn.setAttribute('aria-label', item.title || item.id || 'Ribbon action');
+        if (item.title) btn.setAttribute('title', item.title);
+        btn.style.cssText =
+          'width:36px;height:36px;flex:0 0 auto;display:flex;align-items:center;' +
+          'justify-content:center;background:transparent;border:none;box-shadow:none;' +
+          'border-radius:8px;color:var(--text-muted);padding:0;touch-action:manipulation;';
+        try {
+          setIcon(btn, item.icon);
+        } catch (e) { /* icon missing; button stays tappable */ }
+        btn.addEventListener('click', () => {
+          try {
+            if (typeof item.callback === 'function') item.callback();
+          } catch (e) {
+            this.logDiag(`ribbon callback failed: ${item.id || item.icon}`);
+          }
+        });
+        strip.appendChild(btn);
       }
-      this.logDiag(`borrowed ribbon host from ${this.ribbonHostHome ? this.ribbonHostHome.parent.className : 'detached'}`);
-      strip.appendChild(host);
+      this.logDiag(`ribbon strip rebuilt with ${items.length} buttons`);
     }
-    host.style.display = 'flex';
-    host.style.flexDirection = 'column';
-    host.style.alignItems = 'center';
-    host.style.visibility = 'visible';
-    host.style.opacity = '1';
-    host.style.width = '100%';
-    host.style.transform = 'none';
-    host.style.position = 'static';
     this.setRibbonStripActive(true);
   }
 
   detachRibbonStrip() {
-    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
-    this.returnRibbonHost();
-    if (this.ribbonStripObserver) {
-      this.ribbonStripObserver.disconnect();
-      this.ribbonStripObserver = null;
-    }
+    const doc = document; // main window only; the settings sheet is a separate document and must never be scaled or styled
     const strip = doc.getElementById('duo-optimize-ribbon-strip');
     if (strip) strip.remove();
+    this.ribbonStripSignature = '';
     this.setRibbonStripActive(false);
   }
 
@@ -630,7 +609,7 @@ class DuoOptimizePlugin extends Plugin {
   // computed style carries the core font size variables for the font
   // probe. Falls back to the body when it cannot be found.
   scaleTarget() {
-    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const doc = document; // main window only; the settings sheet is a separate document and must never be scaled or styled
     return doc.querySelector('.app-container') || doc.body;
   }
 
@@ -755,7 +734,7 @@ class DuoOptimizePlugin extends Plugin {
   // so a remaining bottom gap can be pinned to one element instead
   // of guessed at.
   snapshotLayout() {
-    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const doc = document; // main window only; the settings sheet is a separate document and must never be scaled or styled
     const fmt = (el) => {
       if (!el) return '-';
       const rect = el.getBoundingClientRect();
@@ -824,7 +803,15 @@ class DuoOptimizePlugin extends Plugin {
       const workspace = doc.querySelector('.workspace');
       const leaf = doc.querySelector('.workspace-leaf.mod-active .view-content');
       const hearth = doc.querySelector('.hearth-view');
+      const scroll = doc.querySelector('.hearth-scroll');
+      const inner = doc.querySelector('.hearth-inner');
       const grid = doc.querySelector('.hearth-grid');
+      const rectOf = (el) => {
+        if (!el) return '-';
+        const r = el.getBoundingClientRect();
+        return `${Math.round(r.left)}-${Math.round(r.right)} w${Math.round(r.width)}`;
+      };
+      const padL = (el) => (el ? window.getComputedStyle(el).paddingLeft : '-');
       let cardRight = '-';
       const cards = doc.querySelectorAll('.hearth-card');
       if (cards.length) {
@@ -843,8 +830,9 @@ class DuoOptimizePlugin extends Plugin {
         `win ${window.innerWidth}x${window.innerHeight} scale ${Math.round(clampUiScale(this.settings.uiScale) * 100)}% strip ${this.ribbonStripWidth()} ` +
         `app right=${right(container)} clientW=${container.clientWidth} padR=${padR(container)} ` +
         `ws right=${right(workspace)} padR=${padR(workspace)} ` +
-        `leaf right=${right(leaf)} padR=${padR(leaf)} ` +
-        `hearth right=${right(hearth)} grid right=${right(grid)} clientW=${grid ? grid.clientWidth : '-'} cardRight=${cardRight} ` +
+        `leaf ${rectOf(leaf)} padR=${padR(leaf)} ` +
+        `hearth ${rectOf(hearth)} scroll padL=${padL(scroll)} padR=${padR(scroll)} inner ${rectOf(inner)} ` +
+        `grid ${rectOf(grid)} clientW=${grid ? grid.clientWidth : '-'} cardRight=${cardRight} ` +
         `fixedRight=[${fixedRight.join('; ')}]`;
     } catch (e) { /* diagnostics only */ }
   }
@@ -854,7 +842,7 @@ class DuoOptimizePlugin extends Plugin {
   // classes the core put on the body. If the ribbon does not come
   // back on some future core version, this says why.
   snapshotRibbon() {
-    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const doc = document; // main window only; the settings sheet is a separate document and must never be scaled or styled
     try {
       const ribbon = doc.querySelector('.workspace-ribbon');
       const classes = Array.from(doc.body.classList)
@@ -897,7 +885,7 @@ class DuoOptimizePlugin extends Plugin {
   }
 
   removeUiScale() {
-    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const doc = document; // main window only; the settings sheet is a separate document and must never be scaled or styled
     // Clear both possible targets, in case the target differed before
     for (const target of [doc.body, doc.querySelector('.app-container')]) {
       if (!target) continue;
@@ -918,7 +906,7 @@ class DuoOptimizePlugin extends Plugin {
   // measureFontBases), then rewritten multiplied in the style
   // element with !important, so the core cannot override them back.
   measureFontBases() {
-    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const doc = document; // main window only; the settings sheet is a separate document and must never be scaled or styled
     const target = this.scaleTarget();
     const cs = window.getComputedStyle(target);
     const probe = doc.createElement('div');
@@ -992,7 +980,7 @@ class DuoOptimizePlugin extends Plugin {
 
   buildScalePanel() {
     if (this.scalePanel) return this.scalePanel;
-    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const doc = document; // main window only; the settings sheet is a separate document and must never be scaled or styled
     const panel = doc.createElement('div');
     panel.className = 'duo-optimize-scale-panel';
     panel.style.position = 'fixed';
@@ -1230,7 +1218,7 @@ class DuoOptimizePlugin extends Plugin {
     this.teardownScaleButton();
     if (!Platform.isMobile) return;
     if (!this.settings.showScaleButton) return;
-    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const doc = document; // main window only; the settings sheet is a separate document and must never be scaled or styled
     const el = doc.createElement('button');
     el.className = 'duo-optimize-scale-toggle';
     el.setAttribute('aria-label', 'Adjust display scale');
@@ -1273,7 +1261,7 @@ class DuoOptimizePlugin extends Plugin {
 
   teardownScaleButton() {
     if (this.scrollHandler) {
-      const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+      const doc = document; // main window only; the settings sheet is a separate document and must never be scaled or styled
       doc.removeEventListener('scroll', this.scrollHandler, { capture: true });
       this.scrollHandler = null;
     }
@@ -1303,7 +1291,7 @@ class DuoOptimizePlugin extends Plugin {
 
   // Show or hide the button based on scroll direction
   handleScrollForButton(e) {
-    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const doc = document; // main window only; the settings sheet is a separate document and must never be scaled or styled
     const target = e.target;
     if (!target) return;
     let top;
