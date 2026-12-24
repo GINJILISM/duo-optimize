@@ -86,6 +86,10 @@ test('実効スケール: 折りたたみ中と対象ビューでは 100% に止
   assert.strictEqual(effectiveUiScale({ uiScale: 2, phoneLayout: false, activeViewType: 'markdown', unscaledViewTypes: list }), 1.1);
   // 折りたたみ中は止まる
   assert.strictEqual(effectiveUiScale({ uiScale: 0.8, phoneLayout: true, activeViewType: 'markdown', unscaledViewTypes: list }), 1);
+  // Folded uses its own value, independent of the unfolded one
+  assert.strictEqual(effectiveUiScale({ uiScale: 0.8, uiScaleFolded: 0.7, phoneLayout: true, activeViewType: 'markdown', unscaledViewTypes: list }), 0.7);
+  assert.strictEqual(effectiveUiScale({ uiScale: 0.8, uiScaleFolded: 0.7, phoneLayout: false, activeViewType: 'markdown', unscaledViewTypes: list }), 0.8);
+  assert.strictEqual(effectiveUiScale({ uiScale: 1, uiScaleFolded: 0.7, phoneLayout: true, activeViewType: 'excalidraw', unscaledViewTypes: list }), 1);
   // 対象ビュー（excalidraw）では止まる
   assert.strictEqual(effectiveUiScale({ uiScale: 0.8, phoneLayout: false, activeViewType: 'excalidraw', unscaledViewTypes: list }), 1);
   // ビュー不明・リスト不正でも選択値どおり

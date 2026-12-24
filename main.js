@@ -30,10 +30,10 @@
  *    probe element and rewritten, multiplied, in a style element
  *    with !important, so the core cannot override them back. At UI
  *    80% and font 100%, the text ends up at 80% too, and the font
- *    slider adjusts it from there. The scale suspends itself in two
- *    situations and restores itself afterwards, without touching
- *    the chosen value: while the device is folded (the extra room
- *    only exists unfolded), and while a view type from the
+ *    slider adjusts it from there. Folded and unfolded keep
+ *    separate UI scale values, and the panel edits whichever state
+ *    the device is in. The scale suspends itself, without touching
+ *    the chosen value, while a view type from the
  *    unscaled list is active — canvas drawing views such as
  *    Excalidraw convert pointer positions assuming the rendered and
  *    layout sizes match, so touches land offset under a transform;
@@ -105,8 +105,10 @@ const UNFOLDED_MIN_DIMENSION = 600;
 const DEFAULT_SETTINGS = {
   // Show the ribbon menu on the left while unfolded
   showRibbon: true,
-  // Display scale: factor for the whole interface (1 = stock)
+  // Display scale: factor for the whole interface (1 = stock),
+  // kept separately for the unfolded and folded layouts
   uiScale: 1,
+  uiScaleFolded: 1,
   // Font scale: text-only trim relative to the UI scale (1 = follows the UI scale)
   fontScale: 1,
   // Show the floating button that opens the display scale panel
@@ -193,17 +195,16 @@ function effectiveFontPercent(uiScale, fontScale) {
   return Math.round(clampUiScale(uiScale) * clampFontScale(fontScale) * 100);
 }
 
-// The scale actually applied. It suspends to 100% in the folded
-// (phone) layout — the extra room only exists unfolded — and for
+// The scale actually applied. Folded and unfolded keep separate
+// values; the phone layout uses its own. It suspends to 100% for
 // views whose pointer handling assumes the rendered and layout
 // sizes match (canvas drawing views such as Excalidraw misplace
 // touches under the transform scale), per the unscaled list. The
-// user's chosen scale is kept in settings throughout, so leaving
-// the phone layout or the view brings the scale back on its own.
-function effectiveUiScale({ uiScale, phoneLayout, activeViewType, unscaledViewTypes }) {
-  const base = clampUiScale(uiScale);
+// user's chosen scales are kept in settings throughout, so leaving
+// the view brings the scale back on its own.
+function effectiveUiScale({ uiScale, uiScaleFolded, phoneLayout, activeViewType, unscaledViewTypes }) {
+  const base = clampUiScale(phoneLayout ? uiScaleFolded : uiScale);
   if (base === 1) return 1;
-  if (phoneLayout) return 1;
   if (
     activeViewType &&
     Array.isArray(unscaledViewTypes) &&
@@ -279,7 +280,7 @@ class DuoOptimizePlugin extends Plugin {
     this.uiScaleEffective = null;
     this.activeViewType = null;
     this.suspendedForView = null;
-    this.phoneLayout = false;
+    this.phoneLayout = this.isPhoneLayout();
     this.buttonScrollHidden = false;
     this.scrollerPositions = new WeakMap();
     this.scrollHandler = null;
@@ -297,13 +298,13 @@ class DuoOptimizePlugin extends Plugin {
     // re-apply it when the window changes size (fold / unfold,
     // rotation). A transform leaves the window metrics themselves
     // untouched, so this cannot feed back into the core's layout.
-    // Folding also suspends the scale and hides the ribbon;
-    // unfolding restores both, via the context refresh.
+    // Folding switches to the folded scale value and hides the
+    // ribbon; unfolding switches back, via the context refresh.
     this.registerDomEvent(window, 'resize', () => {
       this.updateRibbonState();
       this.refreshScaleContext();
       this.updateScaleButton();
-      if (clampUiScale(this.settings.uiScale) !== 1) this.applyUiScale();
+      this.applyUiScale();
     });
     // Suspend the scale for listed view types (Excalidraw by
     // default) while one is active, and restore it on switching
@@ -613,9 +614,9 @@ class DuoOptimizePlugin extends Plugin {
     return doc.querySelector('.app-container') || doc.body;
   }
 
-  // Whether the app is currently in the folded (phone) layout. The
-  // display scale only applies unfolded on mobile; on desktop there
-  // is no fold, so it never counts as a phone layout.
+  // Whether the app is currently in the folded (phone) layout,
+  // which has its own UI scale value. On desktop there is no fold,
+  // so it never counts as a phone layout.
   isPhoneLayout() {
     if (!Platform.isMobile) return false;
     return !this.isUnfolded();
@@ -636,8 +637,6 @@ class DuoOptimizePlugin extends Plugin {
       type = null;
     }
     const phone = this.isPhoneLayout();
-    // Folded shut, the panel has no business staying open either.
-    if (phone) this.closeScalePanel();
     if (type === this.activeViewType && phone === this.phoneLayout) {
       this.updateScalePanel();
       return;
@@ -661,10 +660,12 @@ class DuoOptimizePlugin extends Plugin {
   // inline with !important so the core's own sizing cannot win.
   applyUiScale() {
     const el = this.scaleTarget();
-    const userScale = clampUiScale(this.settings.uiScale);
-    this.settings.uiScale = userScale;
+    const userScale = clampUiScale(this.currentUiScale());
+    if (this.phoneLayout) this.settings.uiScaleFolded = userScale;
+    else this.settings.uiScale = userScale;
     const scale = effectiveUiScale({
-      uiScale: userScale,
+      uiScale: this.settings.uiScale,
+      uiScaleFolded: this.settings.uiScaleFolded,
       phoneLayout: this.phoneLayout,
       activeViewType: this.activeViewType,
       unscaledViewTypes: this.settings.unscaledViewTypes,
@@ -941,10 +942,18 @@ class DuoOptimizePlugin extends Plugin {
     this.updateScalePanel();
   }
 
-  async setUiScale(value) {
-    this.settings.uiScale = clampUiScale(value);
+  // The UI scale value for the layout the device is in right now.
+  currentUiScale() {
+    return this.phoneLayout ? this.settings.uiScaleFolded : this.settings.uiScale;
+  }
+
+  async setUiScale(value, folded) {
+    const target = folded === undefined ? this.phoneLayout : folded;
+    if (target) this.settings.uiScaleFolded = clampUiScale(value);
+    else this.settings.uiScale = clampUiScale(value);
     await this.saveSettings();
     this.applyUiScale();
+    this.updateScalePanel();
   }
 
   async setFontScale(value) {
@@ -971,7 +980,8 @@ class DuoOptimizePlugin extends Plugin {
   // Back to stock size; reachable from the command palette even when
   // the panel itself is hard to reach.
   async resetDisplayScale() {
-    await this.setUiScale(1);
+    await this.setUiScale(1, false);
+    await this.setUiScale(1, true);
     await this.setFontScale(1);
     new Notice('Duo, Slightly Better: Display scale reset to 100%');
   }
@@ -1043,7 +1053,7 @@ class DuoOptimizePlugin extends Plugin {
       control.appendChild(value);
       row.appendChild(control);
       panel.appendChild(row);
-      return { input, value };
+      return { input, value, label };
     };
 
     const ui = makeRow('UI scale (elements + text)');
@@ -1116,6 +1126,7 @@ class DuoOptimizePlugin extends Plugin {
     doc.body.appendChild(panel);
     this.scalePanel = {
       el: panel,
+      uiLabel: ui.label,
       uiInput: ui.input,
       uiValue: ui.value,
       fontInput: font.input,
@@ -1131,7 +1142,10 @@ class DuoOptimizePlugin extends Plugin {
   updateScalePanel() {
     const p = this.scalePanel;
     if (!p) return;
-    const uiPct = Math.round(clampUiScale(this.settings.uiScale) * 100);
+    const uiPct = Math.round(clampUiScale(this.currentUiScale()) * 100);
+    p.uiLabel.textContent = this.phoneLayout
+      ? 'UI scale — folded (elements + text)'
+      : 'UI scale — unfolded (elements + text)';
     const fontPct = Math.round(clampFontScale(this.settings.fontScale) * 100);
     p.uiInput.value = String(uiPct);
     p.uiValue.textContent = `${uiPct}%`;
@@ -1150,7 +1164,7 @@ class DuoOptimizePlugin extends Plugin {
     if (p.el.style.display !== 'none') this.armScalePanelTimer();
     p.eff.textContent = this.suspendedForView
       ? `Scaling suspended (${this.suspendedForView})`
-      : `Text ends up at ${effectiveFontPercent(this.settings.uiScale, this.settings.fontScale)}%`;
+      : `Text ends up at ${effectiveFontPercent(this.currentUiScale(), this.settings.fontScale)}%`;
   }
 
   toggleScalePanel() {
@@ -1203,13 +1217,10 @@ class DuoOptimizePlugin extends Plugin {
     const p = this.scalePanel;
     if (!p) return;
     p.el.style.left = 'auto';
-    if (this.isUnfolded()) {
-      p.el.style.right = '84px';
-      p.el.style.top = 'calc(env(safe-area-inset-top, 0px) + 44px)';
-    } else {
-      p.el.style.right = '6px';
-      p.el.style.top = 'calc(env(safe-area-inset-top, 0px) + 56px)';
-    }
+    // The native vertical navigation bar is on the right in both
+    // layouts, so the panel parks left of it either way.
+    p.el.style.right = '84px';
+    p.el.style.top = 'calc(env(safe-area-inset-top, 0px) + 44px)';
   }
 
   // --- Floating scale button ---
@@ -1271,12 +1282,11 @@ class DuoOptimizePlugin extends Plugin {
     }
   }
 
-  // The button only makes sense unfolded, where the scale applies.
+  // The button shows in both layouts; each has its own scale value.
   updateScaleButton() {
     const el = this.scaleButton;
     if (!el) return;
-    const show = this.isUnfolded();
-    el.style.display = show ? 'flex' : 'none';
+    el.style.display = 'flex';
     if (this.buttonScrollHidden) {
       el.style.opacity = '0';
       el.style.pointerEvents = 'none';
@@ -1350,7 +1360,7 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
     });
 
     new Setting(containerEl)
-      .setName('UI scale (%)')
+      .setName('UI scale, unfolded (%)')
       .setDesc('60-110%. 100% is the stock size. The range focuses on shrinking, to fit more on screen.')
       .addSlider((slider) =>
         slider
@@ -1358,7 +1368,20 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
           .setValue(Math.round(this.plugin.settings.uiScale * 100))
           .setDynamicTooltip()
           .onChange(async (value) => {
-            await this.plugin.setUiScale(value / 100);
+            await this.plugin.setUiScale(value / 100, false);
+          })
+      );
+
+    new Setting(containerEl)
+      .setName('UI scale, folded (%)')
+      .setDesc('The folded layout keeps its own value. The floating button and its panel work folded too, and edit whichever state the device is in.')
+      .addSlider((slider) =>
+        slider
+          .setLimits(60, 110, 1)
+          .setValue(Math.round((this.plugin.settings.uiScaleFolded || 1) * 100))
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            await this.plugin.setUiScale(value / 100, true);
           })
       );
 
@@ -1378,7 +1401,7 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName('Show the display scale button')
       .setDesc(
-        'Shows a small button in the top-right while unfolded, left of the vertical navigation bar. Tapping it opens a small panel with the two sliders above; the panel closes itself after 10 seconds without an operation. The "Adjust display scale" command does the same, and "Reset display scale" returns both sliders to 100% from the command palette.'
+        'Shows a small button in the top-right, folded and unfolded, left of the vertical navigation bar. Tapping it opens a small panel with the two sliders above; the panel closes itself after 10 seconds without an operation. The "Adjust display scale" command does the same, and "Reset display scale" returns both sliders to 100% from the command palette.'
       )
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.showScaleButton).onChange(async (value) => {
@@ -1391,7 +1414,7 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName('View types that always run at 100%')
       .setDesc(
-        'Comma-separated view type ids (excalidraw is included by default). These views misplace touches while the display scale is on, so the scale is suspended while one of them is active and restored when you switch away. The scale is also suspended while the device is folded, and restored when unfolded. The scale panel can add the current view with one tap.'
+        'Comma-separated view type ids (excalidraw is included by default). These views misplace touches while the display scale is on, so the scale is suspended while one of them is active and restored when you switch away. The scale panel can add the current view with one tap.'
       )
       .addText((text) =>
         text
@@ -1404,7 +1427,7 @@ class DuoOptimizeSettingTab extends PluginSettingTab {
       );
 
     containerEl.createEl('p', {
-      text: `Diagnostics: ${this.plugin.snapshotRibbon()}. UI scale: ${Math.round(this.plugin.settings.uiScale * 100)}% (applied: ${this.plugin.uiScaleEffective === null ? 'unknown' : this.plugin.uiScaleEffective ? 'yes' : 'no'}${this.plugin.suspendedForView ? `, suspended for view: ${this.plugin.suspendedForView}` : ''}), font scale: ${Math.round(this.plugin.settings.fontScale * 100)}% (font sizes measured: ${this.plugin.fontBaseValues ? `${Object.keys(this.plugin.fontBaseValues).length}/6` : 'n/a'}). Main window: ${this.plugin.mainDiag}. Log: ${this.plugin.diagLog.join(' | ') || '(empty)'}. Reopen the settings to refresh.`,
+      text: `Diagnostics: ${this.plugin.snapshotRibbon()}. UI scale: ${Math.round(this.plugin.settings.uiScale * 100)}% unfolded / ${Math.round((this.plugin.settings.uiScaleFolded || 1) * 100)}% folded (applied: ${this.plugin.uiScaleEffective === null ? 'unknown' : this.plugin.uiScaleEffective ? 'yes' : 'no'}${this.plugin.suspendedForView ? `, suspended for view: ${this.plugin.suspendedForView}` : ''}), font scale: ${Math.round(this.plugin.settings.fontScale * 100)}% (font sizes measured: ${this.plugin.fontBaseValues ? `${Object.keys(this.plugin.fontBaseValues).length}/6` : 'n/a'}). Main window: ${this.plugin.mainDiag}. Log: ${this.plugin.diagLog.join(' | ') || '(empty)'}. Reopen the settings to refresh.`,
     });
   }
 }
