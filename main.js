@@ -342,6 +342,7 @@ class DuoOptimizePlugin extends Plugin {
   onunload() {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
     doc.body.classList.remove(RIBBON_BODY_CLASS);
+    this.detachRibbonStrip();
     this.removeStyle();
     this.removeUiScale();
     this.teardownScalePanel();
@@ -440,6 +441,54 @@ class DuoOptimizePlugin extends Plugin {
     const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
     const show = Boolean(this.settings.showRibbon) && this.isUnfolded();
     doc.body.classList.toggle(RIBBON_BODY_CLASS, show);
+    if (show) this.attachRibbonStrip(doc);
+    else this.detachRibbonStrip();
+  }
+
+  // The native foldable interface does not put a .workspace-ribbon
+  // element in the document at all (verified on device: body has
+  // is-floating-nav / is-fold-open and no ribbon element), so CSS
+  // alone cannot bring it back. The core still keeps the ribbon
+  // object with its action buttons; if its element exists but is
+  // detached, host it in our own left strip so the original
+  // buttons keep their handlers.
+  ribbonHostElement() {
+    try {
+      const lr = this.app && this.app.workspace && this.app.workspace.leftRibbon;
+      if (!lr) return null;
+      for (const key of ['el', 'ribbonEl', 'containerEl', 'ribbonActionsEl', 'actionsEl']) {
+        const el = lr[key];
+        if (el && typeof el === 'object' && el.nodeType === 1) return el;
+      }
+    } catch (e) { /* fall through */ }
+    return null;
+  }
+
+  attachRibbonStrip(doc) {
+    if (doc.querySelector('.workspace-ribbon')) return; // core ribbon present; CSS rule handles it
+    const host = this.ribbonHostElement();
+    if (!host || host.isConnected) return;
+    let strip = doc.getElementById('duo-optimize-ribbon-strip');
+    if (!strip) {
+      strip = doc.createElement('div');
+      strip.id = 'duo-optimize-ribbon-strip';
+      strip.style.cssText =
+        'position:fixed;left:0;top:0;bottom:0;width:44px;z-index:999;' +
+        'display:flex;flex-direction:column;align-items:center;' +
+        'background:var(--background-secondary);overflow-y:auto;';
+      doc.body.appendChild(strip);
+    }
+    strip.appendChild(host);
+    host.style.display = 'flex';
+    host.style.flexDirection = 'column';
+    host.style.visibility = 'visible';
+    host.style.opacity = '1';
+  }
+
+  detachRibbonStrip() {
+    const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+    const strip = doc.getElementById('duo-optimize-ribbon-strip');
+    if (strip) strip.remove();
   }
 
   // --- Display scale (UI transform scale + font trim) ---
@@ -595,7 +644,20 @@ class DuoOptimizePlugin extends Plugin {
       const classes = Array.from(doc.body.classList)
         .filter((c) => c.startsWith('is-') || c === RIBBON_BODY_CLASS)
         .join(' ');
-      if (!ribbon) return `ribbon element not found; body: ${classes || '(none)'}`;
+      if (!ribbon) {
+        let lrInfo = 'leftRibbon: none';
+        try {
+          const lr = this.app && this.app.workspace && this.app.workspace.leftRibbon;
+          if (lr) {
+            const host = this.ribbonHostElement();
+            lrInfo =
+              `leftRibbon keys: ${Object.keys(lr).join(',')}; ` +
+              `host: ${host ? `${host.className || host.tagName} connected=${host.isConnected} children=${host.childElementCount}` : 'none'}; ` +
+              `strip: ${doc.getElementById('duo-optimize-ribbon-strip') ? 'yes' : 'no'}`;
+          }
+        } catch (e) { lrInfo = 'leftRibbon: error'; }
+        return `ribbon element not found; ${lrInfo}; body: ${classes || '(none)'}`;
+      }
       const display = window.getComputedStyle(ribbon).display;
       const rect = ribbon.getBoundingClientRect();
       return (
