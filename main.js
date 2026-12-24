@@ -234,8 +234,12 @@ function buildCustomCss({ fontBases, fontScale }) {
   // element and its icons are still in the DOM. Force it back into
   // view as the left vertical strip. !important so the core's
   // hiding rule cannot win on specificity.
+  // display alone was not enough on the native interface: the
+  // ribbon also collapses to zero width / transparent / shifted
+  // out, so pin the whole box back to a usable left strip.
   parts.push(
-    `body.${RIBBON_BODY_CLASS} .workspace-ribbon { display: flex !important; flex-direction: column; visibility: visible !important; }`
+    `body.${RIBBON_BODY_CLASS} .workspace-ribbon { display: flex !important; flex-direction: column; visibility: visible !important; opacity: 1 !important; width: var(--ribbon-width, 44px) !important; min-width: 44px !important; max-width: 44px !important; flex: 0 0 auto !important; transform: none !important; position: relative !important; z-index: 5 !important; pointer-events: auto !important; }`,
+    `body.${RIBBON_BODY_CLASS} .workspace-ribbon .side-dock-actions, body.${RIBBON_BODY_CLASS} .workspace-ribbon .side-dock-settings { display: flex !important; flex-direction: column; visibility: visible !important; opacity: 1 !important; }`
   );
   const scale = clampFontScale(fontScale);
   if (scale !== 1 && fontBases) {

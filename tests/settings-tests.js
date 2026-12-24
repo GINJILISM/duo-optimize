@@ -153,6 +153,8 @@ test('カスタムCSS: リボンメニューのルールはプラグインの bo
   const css = buildCustomCss({ fontBases: {}, fontScale: 1 });
   assert.ok(css.includes(`body.${RIBBON_BODY_CLASS} .workspace-ribbon`));
   assert.ok(css.includes('display: flex !important'));
+  assert.ok(css.includes('min-width: 44px !important'));
+  assert.ok(css.includes('opacity: 1 !important'));
   // コアのレイアウトクラスには触らない
   assert.ok(!css.includes('is-tablet'));
   assert.ok(!css.includes('is-phone'));
