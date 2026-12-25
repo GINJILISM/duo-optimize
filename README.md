@@ -1,4 +1,4 @@
-# Duo, Slightly Better
+# Duo Slightly Better
 
 Formerly Duo Optimize. The plugin id is unchanged, so installs and settings carry over.
 

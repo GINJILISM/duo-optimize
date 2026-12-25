@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * Duo, Slightly Better (formerly Duo Optimize)
+ * Duo Slightly Better (formerly Duo Optimize)
  *
  * Two things for using Obsidian Mobile on a foldable phone that the
  * app itself still does not do:
@@ -358,7 +358,7 @@ class DuoOptimizePlugin extends Plugin {
         await this.saveSettings();
         this.updateRibbonState();
         new Notice(
-          `Duo, Slightly Better: Ribbon menu ${this.settings.showRibbon ? 'on' : 'off'}`
+          `Duo Slightly Better: Ribbon menu ${this.settings.showRibbon ? 'on' : 'off'}`
         );
       },
     });
@@ -983,7 +983,7 @@ class DuoOptimizePlugin extends Plugin {
     await this.setUiScale(1, false);
     await this.setUiScale(1, true);
     await this.setFontScale(1);
-    new Notice('Duo, Slightly Better: Display scale reset to 100%');
+    new Notice('Duo Slightly Better: Display scale reset to 100%');
   }
 
   // --- Display scale panel (opened from the floating button) ---
